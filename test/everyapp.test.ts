@@ -255,12 +255,21 @@ describe("EveryApp runtime & MCP tools integration", () => {
 			expect(readSpace.result.content[0]?.text).toContain("space-version");
 		}
 
-		// Sign and delete remaining key
-		const signRes = await callTool(
+		// Read-only MCP connection cannot mint signed share URLs for private objects
+		const signRefused = await callTool(
 			entry,
 			"create_signed_url",
 			{ key: "mcp/sales report.txt", expiresIn: 600 },
 			{ env, ctx: testContext(), scopes: ["mcp:read"] },
+		);
+		expect("error" in signRefused).toBe(true);
+
+		// Full MCP connection can mint signed share URLs and delete remaining key
+		const signRes = await callTool(
+			entry,
+			"create_signed_url",
+			{ key: "mcp/sales report.txt", expiresIn: 600 },
+			{ env, ctx: testContext() },
 		);
 		expect("result" in signRes && !signRes.result.isError).toBe(true);
 
