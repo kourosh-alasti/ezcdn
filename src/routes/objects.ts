@@ -301,6 +301,10 @@ objects.post("/", async (ctx) => {
 	const config = getConfig(ctx.env);
 	const baseUrl = resolveBaseUrl(ctx.req.url, ctx.env);
 
+	if (config.maxUploadSize === 0) {
+		return ctx.json({ success: false, error: "Uploads are disabled by MAX_UPLOAD_SIZE" }, 413);
+	}
+
 	let formData: FormData;
 	try {
 		formData = await ctx.req.formData();
@@ -776,6 +780,10 @@ objects.put("/*", async (ctx) => {
 	const keyCheck = decodeAndValidateObjectKey(rawKey, { rejectFolderMarkerBasename: true });
 	if (!keyCheck.ok) {
 		return ctx.json({ success: false, error: keyCheck.error }, 400);
+	}
+
+	if (config.maxUploadSize === 0) {
+		return ctx.json({ success: false, error: "Uploads are disabled by MAX_UPLOAD_SIZE" }, 413);
 	}
 
 	const contentLengthHeader = ctx.req.header("content-length");

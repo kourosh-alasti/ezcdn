@@ -2,7 +2,7 @@ import { Hono } from "hono";
 import { deleteCookie, setCookie } from "hono/cookie";
 import { z } from "zod";
 import type { HonoContext } from "../ctx";
-import { getConfig, resolveBaseUrl } from "../ctx";
+import { getConfig, isEveryAppRuntime, resolveBaseUrl } from "../ctx";
 import {
 	createSessionToken,
 	SESSION_COOKIE_NAME,
@@ -25,11 +25,19 @@ auth.get("/session", async (ctx) => {
 	return ctx.json({
 		success: true,
 		data: {
-			mode: "standalone",
+			mode: config.isEveryApp ? "everyapp" : "standalone",
 			authenticated: result.authorized,
 			authMethod: result.authorized ? result.method : null,
-			user: null,
-			configured: config.hasApiKey,
+			user:
+				result.authorized && result.user
+					? {
+							id: result.user.id,
+							email: result.user.email,
+							orgName: result.user.orgName,
+							orgRole: result.user.orgRole,
+						}
+					: null,
+			configured: config.isEveryApp ? true : config.hasApiKey,
 			config: {
 				bucketLabel: config.bucketLabel,
 				defaultVisibility: config.defaultVisibility,
@@ -43,6 +51,16 @@ auth.get("/session", async (ctx) => {
 });
 
 auth.post("/login", async (ctx) => {
+	if (isEveryAppRuntime(ctx.env)) {
+		return ctx.json(
+			{
+				success: false,
+				error: "Authentication is managed by the EveryApp Gateway.",
+			},
+			400,
+		);
+	}
+
 	const configuredKey = ctx.env.API_KEY?.trim();
 	if (!configuredKey) {
 		return ctx.json(
@@ -96,6 +114,16 @@ auth.post("/login", async (ctx) => {
 });
 
 auth.post("/logout", (ctx) => {
+	if (isEveryAppRuntime(ctx.env)) {
+		return ctx.json(
+			{
+				success: false,
+				error: "Sign out through the EveryApp Gateway.",
+			},
+			400,
+		);
+	}
+
 	const isHttps = new URL(ctx.req.url).protocol === "https:";
 	deleteCookie(ctx, SESSION_COOKIE_NAME, {
 		httpOnly: true,
