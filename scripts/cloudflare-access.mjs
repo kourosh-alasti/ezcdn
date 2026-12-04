@@ -20,17 +20,26 @@ export function createAccessProvisioner(accountId) {
 		return payload.result ?? payload;
 	};
 
-	const whoami = () => run(["auth", "whoami", "--json"]);
-	let auth = whoami();
-	const authenticated = (result) => result.status === 0 && JSON.parse(result.stdout).authenticated;
-	if (!authenticated(auth) && process.stdin.isTTY && !env.CLOUDFLARE_API_TOKEN) {
-		if (run(["auth", "login"], "inherit").status !== 0) {
-			throw new Error("Cloudflare CLI sign-in failed.");
+	let email = env.EZCDN_ACCESS_EMAIL?.trim();
+	if (!env.CLOUDFLARE_API_TOKEN) {
+		const whoami = () => {
+			const result = run(["auth", "whoami", "--json"]);
+			return result.status === 0 ? JSON.parse(result.stdout) : null;
+		};
+		let auth = whoami();
+		if (!auth?.authenticated && process.stdin.isTTY) {
+			if (run(["auth", "login"], "inherit").status !== 0) {
+				throw new Error("Cloudflare CLI sign-in failed.");
+			}
+			auth = whoami();
 		}
-		auth = whoami();
+		if (!auth?.authenticated) {
+			throw new Error("Run pnpm exec cf auth login or provide a scoped CLOUDFLARE_API_TOKEN.");
+		}
+		email ||= auth.email?.trim();
 	}
-	if (!authenticated(auth)) {
-		throw new Error("Run pnpm exec cf auth login or provide a scoped CLOUDFLARE_API_TOKEN.");
+	if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+		throw new Error("Set EZCDN_ACCESS_EMAIL to the email address allowed to sign in.");
 	}
 
 	const organization = json(
@@ -39,11 +48,6 @@ export function createAccessProvisioner(accountId) {
 	);
 	if (!organization.auth_domain) {
 		throw new Error("Enable a Zero Trust organization for this Cloudflare account and retry.");
-	}
-
-	const email = (env.EZCDN_ACCESS_EMAIL || JSON.parse(auth.stdout).email)?.trim();
-	if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-		throw new Error("Set EZCDN_ACCESS_EMAIL to the email address allowed to sign in.");
 	}
 
 	return (workerName, origin) => {

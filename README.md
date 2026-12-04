@@ -74,7 +74,7 @@ Open the console sign-in link printed in the terminal within five minutes. For a
 To update the Worker from a newer checkout with the same local install files, run:
 
 ```bash
-pnpm deploy --config .wrangler/ezcdn-standalone/wrangler.json
+pnpm run deploy --config .wrangler/ezcdn-standalone/wrangler.json
 ```
 
 ### Sign in from any device with Cloudflare Access
@@ -133,7 +133,7 @@ openssl rand -hex 32 | npx wrangler secret put SIGNING_SECRET
 4. Deploy:
 
 ```bash
-pnpm deploy
+pnpm run deploy
 ```
 
 Now:
@@ -217,7 +217,7 @@ To prevent collisions with Worker control routes, top-level prefixes `api/`, `_c
 pnpm dev              # Standalone local Worker + emulated R2 (wrangler)
 pnpm dev:remote       # Standalone local Worker against remote R2 preview bucket
 pnpm dev:everyapp     # Local EveryApp Gateway + R2 (everyapp dev)
-pnpm deploy           # Standalone Cloudflare Workers deploy (wrangler)
+pnpm run deploy       # Standalone Cloudflare Workers deploy (wrangler)
 pnpm deploy:everyapp  # Deploy to your EveryApp Gateway (everyapp deploy)
 pnpm release:everyapp # Pack everyapp-release.tar.gz for `everyapp install`
 pnpm test             # Run unit, standalone, and EveryApp integration tests

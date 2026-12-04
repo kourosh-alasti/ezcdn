@@ -1,10 +1,19 @@
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+	linkSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	renameSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { createInterface } from "node:readline/promises";
+import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { unstable_readConfig } from "wrangler";
 import { CONSOLE_LOGIN_TTL_SECONDS, createConsoleLoginToken } from "../src/lib/crypto.ts";
@@ -18,6 +27,7 @@ const originPath = join(installDir, "origin");
 const accessPath = join(installDir, "access-audience");
 const require = createRequire(import.meta.url);
 const wrangler = join(dirname(require.resolve("wrangler/package.json")), "bin", "wrangler.js");
+const SQLITE_BUSY = 5;
 
 function readIfExists(path) {
 	try {
@@ -25,6 +35,21 @@ function readIfExists(path) {
 	} catch (error) {
 		if (error.code !== "ENOENT") throw error;
 		return null;
+	}
+}
+
+function writeState(path, contents, exclusive = false) {
+	const tempDir = mkdtempSync(join(dirname(path), ".state-"));
+	const pending = join(tempDir, "pending");
+	try {
+		writeFileSync(pending, contents, { mode: 0o600, flush: true });
+		if (exclusive) {
+			linkSync(pending, path);
+		} else {
+			renameSync(pending, path);
+		}
+	} finally {
+		rmSync(tempDir, { recursive: true, force: true });
 	}
 }
 
@@ -40,6 +65,9 @@ function runWrangler(args, options = {}) {
 }
 
 async function chooseAccount(defaultAccount) {
+	const accountId = process.env.CLOUDFLARE_ACCOUNT_ID || defaultAccount;
+	if (accountId) return accountId;
+
 	const whoami = () => runWrangler(["whoami", "--json"], { stdio: "pipe" });
 	let auth = whoami();
 	if (
@@ -58,11 +86,6 @@ async function chooseAccount(defaultAccount) {
 
 	const { accounts } = JSON.parse(auth.stdout);
 	if (accounts.length === 0) throw new Error("This Cloudflare login has no available accounts.");
-	const accountId = process.env.CLOUDFLARE_ACCOUNT_ID || defaultAccount;
-	if (accountId) {
-		if (accounts.some((account) => account.id === accountId)) return accountId;
-		throw new Error("The selected Cloudflare account is unavailable to this login.");
-	}
 	if (accounts.length === 1) return accounts[0].id;
 	if (!process.stdin.isTTY) {
 		throw new Error("Set CLOUDFLARE_ACCOUNT_ID to select a Cloudflare account.");
@@ -83,9 +106,25 @@ async function chooseAccount(defaultAccount) {
 }
 
 async function install(enableAccess) {
-	const source = unstable_readConfig({ config: join(root, "wrangler.jsonc") });
 	mkdirSync(installDir, { recursive: true, mode: 0o700 });
+	// Hold the checkout lock across all state reads and remote operations. The OS
+	// releases the SQLite transaction lock when the installer process exits.
+	const lock = new DatabaseSync(join(installDir, "install.lock"));
+	try {
+		try {
+			lock.exec("BEGIN IMMEDIATE");
+		} catch (error) {
+			if (error.errcode !== SQLITE_BUSY) throw error;
+			throw new Error("An ezcdn install is already running in this checkout.");
+		}
+		await installLocked(enableAccess);
+	} finally {
+		lock.close();
+	}
+}
 
+async function installLocked(enableAccess) {
+	const source = unstable_readConfig({ config: join(root, "wrangler.jsonc") });
 	if (!readIfExists(credentialsPath)) {
 		const accountId = await chooseAccount(source.account_id);
 		const credentials = {
@@ -97,11 +136,7 @@ async function install(enableAccess) {
 				SIGNING_SECRET: randomBytes(32).toString("hex"),
 			},
 		};
-		try {
-			writeFileSync(credentialsPath, JSON.stringify(credentials), { flag: "wx", mode: 0o600 });
-		} catch (error) {
-			if (error.code !== "EEXIST") throw error;
-		}
+		writeState(credentialsPath, JSON.stringify(credentials), true);
 	}
 
 	const { accountId, workerName, secrets } = JSON.parse(readFileSync(credentialsPath, "utf8"));
@@ -126,17 +161,17 @@ async function install(enableAccess) {
 				r2_buckets: [{ binding: "ASSET_BUCKET", bucket_name: `${workerName}-assets` }],
 			};
 	const origin = savedOrigin ?? deploy(config, secrets);
-	if (!savedOrigin) writeFileSync(originPath, origin);
+	if (!savedOrigin) writeState(originPath, origin);
 	if (provisionAccess) {
 		const audience = provisionAccess(workerName, origin);
 		config.vars.CLOUDFLARE_ACCESS_AUD = audience;
 		deploy(config);
-		writeFileSync(accessPath, audience);
+		writeState(accessPath, audience);
 	}
 }
 
 function deploy(config, secrets) {
-	writeFileSync(configPath, JSON.stringify(config, null, "\t"));
+	writeState(configPath, JSON.stringify(config, null, "\t"));
 
 	const tempDir = mkdtempSync(join(tmpdir(), "ezcdn-install-"));
 	try {
