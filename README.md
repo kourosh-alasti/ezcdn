@@ -61,10 +61,13 @@ npx wrangler r2 bucket create ezcdn-prod-asset-bucket
 ]
 ```
 
-3. Set your production `API_KEY` secret (and optionally a dedicated `SIGNING_SECRET`):
+3. Set your production `API_KEY` secret (save the generated key so you can sign in to the console):
 
 ```bash
-openssl rand -hex 32 | npx wrangler secret put API_KEY
+API_KEY="$(openssl rand -hex 32)"
+echo "Save your API_KEY: $API_KEY"
+printf '%s' "$API_KEY" | npx wrangler secret put API_KEY
+
 # Optional: separate secret for signed URLs (defaults to a key derived from API_KEY)
 openssl rand -hex 32 | npx wrangler secret put SIGNING_SECRET
 ```

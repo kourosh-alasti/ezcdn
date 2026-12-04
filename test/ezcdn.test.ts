@@ -178,7 +178,16 @@ describe("ezcdn Worker integration", () => {
 		});
 		expect(badRange.status).toBe(416);
 
-		// Forced download disposition
+		// Custom ?filename= does NOT poison shared ?download=1 edge cache entry
+		const customFnRes = await req(
+			"http://assets.example.com/public-test/sample.txt?download=1&filename=evil.exe",
+		);
+		expect(customFnRes.status).toBe(200);
+		expect(customFnRes.headers.get("content-disposition")).toContain(
+			'attachment; filename="evil.exe"',
+		);
+
+		// Forced download disposition still returns original filename
 		const dlRes = await req("http://assets.example.com/public-test/sample.txt?download=1");
 		expect(dlRes.status).toBe(200);
 		expect(dlRes.headers.get("content-disposition")).toContain('attachment; filename="sample.txt"');

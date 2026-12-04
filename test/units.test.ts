@@ -82,6 +82,8 @@ describe("MIME inference & Content-Disposition", () => {
 		expect(inferContentType("video.mp4")).toBe("video/mp4");
 		expect(inferContentType("app.wasm")).toBe("application/wasm");
 		expect(inferContentType("data.bin")).toBe("application/octet-stream");
+		expect(inferContentType("file.constructor")).toBe("application/octet-stream");
+		expect(inferContentType("file.toString")).toBe("application/octet-stream");
 		expect(inferContentType("custom.file", "application/vnd.custom")).toBe(
 			"application/vnd.custom",
 		);

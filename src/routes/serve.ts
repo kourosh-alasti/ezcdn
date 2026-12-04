@@ -3,7 +3,12 @@ import { Hono } from "hono";
 import type { HonoContext, Visibility } from "../ctx";
 import { getBucket, getConfig } from "../ctx";
 import { verifySignedRequest } from "../lib/crypto";
-import { decodeAndValidateObjectKey, decodeBase64UrlKey, getKeyBasename } from "../lib/keys";
+import {
+	buildObjectUrlPath,
+	decodeAndValidateObjectKey,
+	decodeBase64UrlKey,
+	getKeyBasename,
+} from "../lib/keys";
 import { buildContentDisposition, inferContentType } from "../lib/mime";
 import { getObjectVisibility, isFolderMarkerObject } from "../lib/r2";
 import { checkRequestAuth } from "../middleware/auth";
@@ -21,6 +26,21 @@ const ACTIVE_DOCUMENT_CSP =
 
 type WorkerResponseInit = ResponseInit & { encodeBody?: "automatic" | "manual" };
 
+function addVaryHeader(headers: Headers, token: string): void {
+	const existing = headers.get("Vary");
+	if (!existing) {
+		headers.set("Vary", token);
+		return;
+	}
+	const parts = existing
+		.split(",")
+		.map((p) => p.trim().toLowerCase())
+		.filter(Boolean);
+	if (!parts.includes(token.toLowerCase())) {
+		headers.set("Vary", `${existing}, ${token}`);
+	}
+}
+
 function applyCorsHeaders(
 	headers: Headers,
 	requestOrigin: string | undefined,
@@ -28,14 +48,17 @@ function applyCorsHeaders(
 ): void {
 	if (allowedOrigins === "*") {
 		headers.set("Access-Control-Allow-Origin", "*");
-	} else if (requestOrigin) {
-		const list = allowedOrigins
-			.split(",")
-			.map((o) => o.trim())
-			.filter(Boolean);
-		if (list.includes(requestOrigin)) {
-			headers.set("Access-Control-Allow-Origin", requestOrigin);
-			headers.append("Vary", "Origin");
+	} else {
+		headers.delete("Access-Control-Allow-Origin");
+		addVaryHeader(headers, "Origin");
+		if (requestOrigin) {
+			const list = allowedOrigins
+				.split(",")
+				.map((o) => o.trim())
+				.filter(Boolean);
+			if (list.includes(requestOrigin)) {
+				headers.set("Access-Control-Allow-Origin", requestOrigin);
+			}
 		}
 	}
 
@@ -377,10 +400,13 @@ async function handleServe(
 	}
 
 	// Content-addressed (ETag-versioned) Edge Cache lookup for verified public objects.
-	// Bypass caches.default for precompressed Content-Encoding assets because Response.clone()
-	// and Cache API storage can re-encode manual bodies in workerd.
-	const edgeCache = visibility === "public" && !hasContentEncoding ? getEdgeCache() : null;
-	const cacheUrl = new URL(url.origin + url.pathname);
+	// Bypass caches.default for precompressed Content-Encoding assets (Response.clone() can re-encode)
+	// and for custom `?filename=` overrides (prevents poisoning shared `?download=1` cache entries).
+	const hasCustomFilename = url.searchParams.has("filename");
+	const edgeCache =
+		visibility === "public" && !hasContentEncoding && !hasCustomFilename ? getEdgeCache() : null;
+	const canonicalPath = buildObjectUrlPath(key, stripPrefix);
+	const cacheUrl = new URL(`${url.origin}${canonicalPath}`);
 	if (url.searchParams.get("download") === "1") {
 		cacheUrl.searchParams.set("download", "1");
 	}

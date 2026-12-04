@@ -99,8 +99,9 @@ export function inferContentType(key: string, provided?: string | null): string 
 	const dotIdx = filename.lastIndexOf(".");
 	if (dotIdx > 0 && dotIdx < filename.length - 1) {
 		const ext = filename.slice(dotIdx + 1).toLowerCase();
-		const inferred = MIME_BY_EXTENSION[ext];
-		if (inferred) return inferred;
+		if (Object.hasOwn(MIME_BY_EXTENSION, ext)) {
+			return MIME_BY_EXTENSION[ext];
+		}
 	}
 
 	return cleaned || "application/octet-stream";

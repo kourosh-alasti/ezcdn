@@ -98,15 +98,22 @@ export async function copyR2Object(
 		replaceHttpMetadata?: boolean;
 		replaceCustomMetadata?: boolean;
 		onlyIfNotExists?: boolean;
+		onlyIfEtagMatches?: string;
 	},
 ): Promise<CopyObjectResult> {
-	const source = await bucket.get(sourceKey);
+	const source = overrides?.onlyIfEtagMatches
+		? await bucket.get(sourceKey, { onlyIf: { etagMatches: overrides.onlyIfEtagMatches } })
+		: await bucket.get(sourceKey);
 	if (!source) return { status: "not_found" };
+	if (!("body" in source) || !source.body) {
+		return { status: "conflict" };
+	}
+	const sourceBody = (source as R2ObjectBody).body;
 
 	if (overrides?.onlyIfNotExists && sourceKey !== destinationKey) {
 		const existingDest = await bucket.head(destinationKey);
 		if (existingDest) {
-			await source.body.cancel().catch(() => {});
+			await sourceBody.cancel().catch(() => {});
 			return { status: "conflict" };
 		}
 	}
@@ -125,10 +132,16 @@ export async function copyR2Object(
 				...(overrides?.customMetadata ?? {}),
 			};
 
-	const putResult = await bucket.put(destinationKey, source.body, {
+	const onlyIf: R2Conditional | undefined = overrides?.onlyIfEtagMatches
+		? { etagMatches: overrides.onlyIfEtagMatches }
+		: overrides?.onlyIfNotExists
+			? { etagDoesNotMatch: "*" }
+			: undefined;
+
+	const putResult = await bucket.put(destinationKey, sourceBody, {
 		httpMetadata,
 		customMetadata,
-		...(overrides?.onlyIfNotExists ? { onlyIf: { etagDoesNotMatch: "*" } } : {}),
+		...(onlyIf ? { onlyIf } : {}),
 	});
 
 	if (!putResult) {

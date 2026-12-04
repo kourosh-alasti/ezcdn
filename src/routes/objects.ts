@@ -631,10 +631,20 @@ objects.patch("/meta/*", async (ctx) => {
 		customMetadata: nextCustomMetadata,
 		replaceHttpMetadata: true,
 		replaceCustomMetadata: true,
+		onlyIfEtagMatches: existing.etag,
 	});
 
-	if (updated.status !== "ok") {
+	if (updated.status === "not_found") {
 		return ctx.json({ success: false, error: "Object not found" }, 404);
+	}
+	if (updated.status === "conflict") {
+		return ctx.json(
+			{
+				success: false,
+				error: "Object was modified concurrently during metadata update; please retry.",
+			},
+			409,
+		);
 	}
 
 	await purgeEdgeCache(baseUrl, keyCheck.key, existing.etag);
@@ -710,22 +720,73 @@ objects.put("/*", async (ctx) => {
 		...(contentLanguage ? { contentLanguage } : {}),
 	};
 
-	const bodyBuffer = await ctx.req.arrayBuffer();
-	if (bodyBuffer.byteLength > config.maxUploadSize) {
-		return ctx.json(
-			{
-				success: false,
-				error: `Payload exceeds maximum upload size of ${config.maxUploadSize} bytes`,
-			},
-			413,
-		);
-	}
-
 	const previous = await getBucket(ctx.env).head(keyCheck.key);
-	const putResult = await getBucket(ctx.env).put(keyCheck.key, bodyBuffer, {
-		httpMetadata,
-		customMetadata,
-	});
+	const parsedContentLength =
+		contentLengthHeader !== undefined && /^\d+$/.test(contentLengthHeader.trim())
+			? Number(contentLengthHeader.trim())
+			: null;
+
+	let putResult: R2Object | null;
+	if (
+		parsedContentLength !== null &&
+		Number.isSafeInteger(parsedContentLength) &&
+		parsedContentLength >= 0 &&
+		ctx.req.raw.body &&
+		typeof FixedLengthStream === "function"
+	) {
+		// Stream directly to R2 without buffering full payload in Worker memory
+		const fixed = new FixedLengthStream(parsedContentLength);
+		const pipePromise = ctx.req.raw.body.pipeTo(fixed.writable);
+		try {
+			putResult = await getBucket(ctx.env).put(keyCheck.key, fixed.readable, {
+				httpMetadata,
+				customMetadata,
+			});
+			await pipePromise;
+		} catch {
+			return ctx.json(
+				{ success: false, error: "Upload stream failed or Content-Length mismatch" },
+				400,
+			);
+		}
+	} else {
+		// Bounded read for chunked uploads without Content-Length (aborts immediately if limit exceeded)
+		const reader = ctx.req.raw.body?.getReader();
+		const chunks: Uint8Array[] = [];
+		let totalBytes = 0;
+		if (reader) {
+			try {
+				while (true) {
+					const { done, value } = await reader.read();
+					if (done) break;
+					totalBytes += value.byteLength;
+					if (totalBytes > config.maxUploadSize) {
+						await reader.cancel().catch(() => {});
+						return ctx.json(
+							{
+								success: false,
+								error: `Payload exceeds maximum upload size of ${config.maxUploadSize} bytes`,
+							},
+							413,
+						);
+					}
+					chunks.push(value);
+				}
+			} finally {
+				reader.releaseLock();
+			}
+		}
+		const merged = new Uint8Array(totalBytes);
+		let offset = 0;
+		for (const chunk of chunks) {
+			merged.set(chunk, offset);
+			offset += chunk.byteLength;
+		}
+		putResult = await getBucket(ctx.env).put(keyCheck.key, merged, {
+			httpMetadata,
+			customMetadata,
+		});
+	}
 
 	if (!putResult) {
 		return ctx.json({ success: false, error: "Failed to store object in R2" }, 500);

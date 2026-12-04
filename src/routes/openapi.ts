@@ -276,7 +276,17 @@ function buildOpenApiSpec(serverUrl: string) {
 									type: "object",
 									properties: {
 										visibility: { type: "string", enum: ["public", "private"] },
-										httpMetadata: { type: "object", additionalProperties: { type: "string" } },
+										httpMetadata: {
+											type: "object",
+											additionalProperties: false,
+											properties: {
+												contentType: { type: "string", maxLength: 255 },
+												cacheControl: { type: "string", maxLength: 255 },
+												contentDisposition: { type: "string", maxLength: 512 },
+												contentEncoding: { type: "string", maxLength: 128 },
+												contentLanguage: { type: "string", maxLength: 128 },
+											},
+										},
 										customMetadata: { type: "object", additionalProperties: { type: "string" } },
 									},
 								},

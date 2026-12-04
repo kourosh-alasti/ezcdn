@@ -23,6 +23,9 @@ export const CONSOLE_SCRIPT = `
 		cursor: null,
 		truncated: false,
 		loading: false,
+		listSeq: 0,
+		inspectorSeq: 0,
+		uploading: false,
 		selected: new Set(),
 		activeObject: null,
 		uploadFiles: [],
@@ -230,10 +233,14 @@ export const CONSOLE_SCRIPT = `
 	}
 
 	async function loadObjects(append = false) {
+		const seq = ++state.listSeq;
 		state.loading = true;
 		if (!append) {
 			state.selected.clear();
+			state.folders = [];
+			state.objects = [];
 			updateBulkBar();
+			$("object-list").innerHTML = '<div class="empty-state"><p style="margin:0">Loading objects...</p></div>';
 		}
 		renderBreadcrumbs();
 
@@ -247,15 +254,19 @@ export const CONSOLE_SCRIPT = `
 
 		try {
 			const data = await api("/api/v1/objects?" + params.toString());
+			if (seq !== state.listSeq) return;
 			state.folders = append ? [...state.folders, ...data.folders] : data.folders;
 			state.objects = append ? [...state.objects, ...data.objects] : data.objects;
 			state.truncated = data.truncated;
 			state.cursor = data.cursor;
 			renderObjectList();
 		} catch (err) {
+			if (seq !== state.listSeq) return;
 			toast(err.message, "error");
 		} finally {
-			state.loading = false;
+			if (seq === state.listSeq) {
+				state.loading = false;
+			}
 		}
 	}
 
@@ -314,7 +325,7 @@ export const CONSOLE_SCRIPT = `
 
 		for (const folder of state.folders) {
 			rows +=
-				'<tr data-folder="' + esc(folder.prefix) + '">' +
+				'<tr tabindex="0" role="button" data-folder="' + esc(folder.prefix) + '">' +
 				'<td></td>' +
 				'<td><div class="obj-name-cell"><div class="obj-icon">DIR</div><span class="obj-name">' + esc(folder.name) + '/</span></div></td>' +
 				'<td><span style="color:var(--text-subtle)">Folder</span></td>' +
@@ -340,7 +351,7 @@ export const CONSOLE_SCRIPT = `
 					: '<span class="badge badge-private"><span class="badge-dot"></span>Private</span>';
 
 			rows +=
-				'<tr data-key="' + esc(obj.key) + '">' +
+				'<tr tabindex="0" role="button" data-key="' + esc(obj.key) + '">' +
 				'<td><input type="checkbox" class="row-check" data-key="' + esc(obj.key) + '"' + checked + " /></td>" +
 				'<td><div class="obj-name-cell">' + thumb + '<span class="obj-name" title="' + esc(obj.key) + '">' + esc(displayName) + "</span></div></td>" +
 				"<td>" + visBadge + "</td>" +
@@ -366,7 +377,7 @@ export const CONSOLE_SCRIPT = `
 
 		for (const folder of state.folders) {
 			cards +=
-				'<div class="grid-card" data-folder="' + esc(folder.prefix) + '">' +
+				'<div class="grid-card" tabindex="0" role="button" data-folder="' + esc(folder.prefix) + '">' +
 				'<div class="grid-preview"><span class="big-icon mono">DIR</span></div>' +
 				'<div class="grid-meta"><div class="grid-title">' + esc(folder.name) + '/</div>' +
 				'<div class="grid-sub"><span>Folder</span></div></div></div>';
@@ -385,7 +396,7 @@ export const CONSOLE_SCRIPT = `
 					: '<span class="badge badge-private">Private</span>';
 
 			cards +=
-				'<div class="grid-card" data-key="' + esc(obj.key) + '">' +
+				'<div class="grid-card" tabindex="0" role="button" data-key="' + esc(obj.key) + '">' +
 				'<div class="grid-preview">' + preview + "</div>" +
 				'<div class="grid-meta"><div class="grid-title" title="' + esc(obj.key) + '">' + esc(displayName) + "</div>" +
 				'<div class="grid-sub">' + visBadge + '<span class="mono">' + formatBytes(obj.size) + "</span></div></div></div>";
@@ -407,11 +418,13 @@ export const CONSOLE_SCRIPT = `
 	}
 
 	function closeInspector() {
+		state.inspectorSeq++;
 		state.activeObject = null;
 		$("drawer-backdrop").classList.add("hidden");
 	}
 
 	async function renderInspector(obj) {
+		const seq = ++state.inspectorSeq;
 		const localUrl = sameOriginUrl(obj.key);
 		$("drawer-key").textContent = obj.key;
 		$("drawer-vis-badge").innerHTML =
@@ -454,13 +467,18 @@ export const CONSOLE_SCRIPT = `
 			stage.innerHTML = '<pre class="preview-code">Loading preview...</pre>';
 			try {
 				const res = await fetch(localUrl, { credentials: "same-origin" });
+				if (!res.ok) {
+					throw new Error("Preview failed (" + res.status + ")");
+				}
 				const txt = await res.text();
+				if (seq !== state.inspectorSeq || state.activeObject?.key !== obj.key) return;
 				const pre = document.createElement("pre");
 				pre.className = "preview-code";
 				pre.textContent = txt.slice(0, 20000);
 				stage.innerHTML = "";
 				stage.appendChild(pre);
 			} catch {
+				if (seq !== state.inspectorSeq || state.activeObject?.key !== obj.key) return;
 				stage.innerHTML = '<span style="color:var(--text-muted)">Preview unavailable</span>';
 			}
 		} else {
@@ -493,6 +511,10 @@ export const CONSOLE_SCRIPT = `
 
 	// ---- Upload Modal ----
 	function openUploadModal(files = []) {
+		if (state.uploading) {
+			toast("Wait for the active upload batch to finish before adding more files", "info");
+			return;
+		}
 		state.uploadFiles = Array.from(files);
 		$("upload-prefix").value = state.prefix;
 		$("upload-cache-control").value = "";
@@ -502,6 +524,7 @@ export const CONSOLE_SCRIPT = `
 	}
 
 	function closeUploadModal() {
+		if (state.uploading) return;
 		$("upload-modal-backdrop").classList.add("hidden");
 		state.uploadFiles = [];
 		$("upload-file-input").value = "";
@@ -573,6 +596,11 @@ export const CONSOLE_SCRIPT = `
 	}
 
 	async function startUploads() {
+		if (state.uploading) return;
+		const batch = [...state.uploadFiles];
+		if (batch.length === 0) return;
+
+		state.uploading = true;
 		const prefix = $("upload-prefix").value.trim();
 		const visibility = $("upload-visibility").value;
 		const cacheControl = $("upload-cache-control").value.trim();
@@ -580,20 +608,25 @@ export const CONSOLE_SCRIPT = `
 		btn.disabled = true;
 
 		let okCount = 0;
-		for (let i = 0; i < state.uploadFiles.length; i++) {
-			try {
-				await uploadSingleFile(state.uploadFiles[i], i, prefix, visibility, cacheControl);
-				okCount++;
-			} catch (err) {
-				toast(state.uploadFiles[i].name + ": " + err.message, "error");
+		try {
+			for (let i = 0; i < batch.length; i++) {
+				try {
+					await uploadSingleFile(batch[i], i, prefix, visibility, cacheControl);
+					okCount++;
+				} catch (err) {
+					toast(batch[i].name + ": " + err.message, "error");
+				}
 			}
+
+			if (okCount > 0) {
+				toast("Uploaded " + okCount + " object" + (okCount === 1 ? "" : "s"), "success");
+				await Promise.all([loadObjects(), loadStats()]);
+			}
+		} finally {
+			state.uploading = false;
 		}
 
-		if (okCount > 0) {
-			toast("Uploaded " + okCount + " object" + (okCount === 1 ? "" : "s"), "success");
-			await Promise.all([loadObjects(), loadStats()]);
-		}
-		if (okCount === state.uploadFiles.length) {
+		if (okCount === batch.length) {
 			setTimeout(closeUploadModal, 350);
 		} else {
 			btn.disabled = false;
@@ -715,6 +748,7 @@ export const CONSOLE_SCRIPT = `
 		$("cancel-upload-btn").addEventListener("click", closeUploadModal);
 		$("upload-dropzone").addEventListener("click", () => $("upload-file-input").click());
 		$("upload-file-input").addEventListener("change", (e) => {
+			if (state.uploading) return;
 			state.uploadFiles = [...state.uploadFiles, ...Array.from(e.target.files || [])];
 			renderUploadQueue();
 		});
@@ -793,6 +827,23 @@ export const CONSOLE_SCRIPT = `
 
 			const keyEl = e.target.closest("[data-key]");
 			if (keyEl) {
+				openInspector(keyEl.getAttribute("data-key"));
+			}
+		});
+
+		$("object-list").addEventListener("keydown", (e) => {
+			if (e.key !== "Enter" && e.key !== " ") return;
+			if (e.target.tagName === "INPUT" || e.target.tagName === "BUTTON") return;
+			const folderEl = e.target.closest("[data-folder]");
+			if (folderEl) {
+				e.preventDefault();
+				state.prefix = folderEl.getAttribute("data-folder") || "";
+				loadObjects();
+				return;
+			}
+			const keyEl = e.target.closest("[data-key]");
+			if (keyEl) {
+				e.preventDefault();
 				openInspector(keyEl.getAttribute("data-key"));
 			}
 		});
