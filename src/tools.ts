@@ -338,9 +338,15 @@ export const tools = defineTools(
 					customMetadata: nextCustomMetadata,
 					replaceHttpMetadata: true,
 					replaceCustomMetadata: true,
+					onlyIfEtagMatches: existing.etag,
 				});
-				if (updated.status !== "ok") {
+				if (updated.status === "not_found") {
 					throw new ToolError(`Object '${key}' not found`);
+				}
+				if (updated.status === "conflict") {
+					throw new ToolError(
+						`Object '${key}' was modified concurrently during metadata update; please retry.`,
+					);
 				}
 
 				await purgeEdgeCache(baseUrl, key, existing.etag);
@@ -356,8 +362,8 @@ export const tools = defineTools(
 		create_signed_url: {
 			title: "Create signed share URL",
 			description:
-				"Generate a time-limited HMAC-SHA256 signed URL that grants temporary read access to a private (or public) object.",
-			risk: "read",
+				"Generate a time-limited HMAC-SHA256 signed URL that grants temporary unauthenticated read access to a private (or public) object.",
+			risk: "write",
 			input: z
 				.object({
 					key: z.string().min(1).describe("Literal object key to sign"),
