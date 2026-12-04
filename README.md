@@ -2,47 +2,75 @@
 
 A lightweight, self-hosted distributed object store & CDN powered by **Cloudflare Workers + R2** with a built-in web management console (inspired by MinIO Console / RustFS Console).
 
-Deploy once to a custom domain like `assets.yourdomain.com` to serve **public** (edge-cached) and **private** (authenticated or time-limited signed URL) objects directly from R2—zero egress fees, global edge distribution, and a clean web UI & REST API out of the box.
+Deploy **either**:
+1. **On [EveryApp](https://everyapp.com/docs)** — one-command install (`everyapp install`) or browser install on your EveryApp Gateway, with automatic R2 provisioning, Gateway sign-in, and built-in MCP agent tools.
+2. **Standalone on Cloudflare Workers** — deploy directly to a custom domain like `assets.yourdomain.com` to serve public and private objects at root (`https://assets.yourdomain.com/<key>`).
 
 ## Features
 
-- **Direct Custom-Domain Serving (`https://assets.yourdomain.com/<key>`)**
+- **Public & Private Object Delivery**
   - **Public objects**: served directly with Cloudflare Edge Cache (`caches.default`), configurable `Cache-Control`, automatic MIME inference, CORS, `ETag` / `If-None-Match` (`304`), `If-Modified-Since` (`304`), `HEAD`, and byte `Range` requests (`206 Partial Content`) for video/audio streaming and resumable downloads.
-  - **Private objects**: never cached at the edge (`Cache-Control: private, no-store`); accessible only with an API key, console session cookie, or an HMAC-SHA256 **signed share URL** (`?expires=...&sig=...`).
+  - **Private objects**: never cached at the edge (`Cache-Control: private, no-store`); accessible only to authenticated users (EveryApp Gateway session / API key / console session) or via time-limited HMAC-SHA256 **signed share URLs** (`?expires=...&sig=...`).
   - Automatic edge cache purging on upload/overwrite, metadata/visibility update, copy/move, and delete.
-- **Built-in Web Console (`/_console`)**
+- **Built-in Web Console**
   - MinIO / RustFS-style object browser served directly from the Worker (zero separate frontend build).
   - Folder/prefix breadcrumbs, Table & Grid views (with image thumbnails), drag-and-drop multi-file uploads with progress bars, bulk visibility switching & deletion, inline previews (images, video, audio, text/JSON/code), instant `Public ↔ Private` toggle, temporary signed share link generator, rename/move/copy, and HTTP/custom metadata editing.
   - Dark & light theme support, keyboard shortcuts (`/` to search, `u` to upload, `Esc` to close).
-- **Management REST API & OpenAPI 3.1 Docs (`/api/v1/docs`)**
-  - Full object lifecycle API authenticated via `X-API-Key`, `Authorization: Bearer <key>`, or console session cookie.
+- **Management REST API, OpenAPI 3.1 & EveryApp MCP Tools**
   - Interactive Scalar API reference at `/api/v1/docs` and OpenAPI 3.1 JSON at `/api/v1/openapi.json`.
+  - On EveryApp, exposes MCP agent tools (`ezcdn_list_objects`, `ezcdn_get_object_metadata`, `ezcdn_get_bucket_stats`, `ezcdn_read_text_object`, `ezcdn_put_text_object`, `ezcdn_update_object_metadata`, `ezcdn_create_signed_url`, `ezcdn_copy_object`, `ezcdn_delete_object`) through your Gateway's `/mcp` endpoint.
 
-## Quick Start
+---
 
-### 1. Install dependencies
+## Option 1: Install on EveryApp
+
+### Install from a GitHub Release (recommended)
+
+```sh
+everyapp install https://github.com/<owner>/<repo>
+```
+
+Or install from your Gateway UI under **Admin → Apps → Install app** using this repository URL.
+
+The included [`.github/workflows/release.yml`](.github/workflows/release.yml) automatically packs and publishes `everyapp-release.tar.gz` on pushes to `main` and `v*` tags.
+
+### Or deploy directly from a local checkout
+
+```sh
+pnpm install
+pnpm deploy:everyapp
+```
+
+### What EveryApp sets up automatically
+
+- Provisions the R2 bucket (`assets`) in your Cloudflare account (make sure R2 is enabled once in your Cloudflare dashboard).
+- Generates `SIGNING_SECRET` automatically so private signed URLs work immediately with **zero manual setup**.
+- Configures sensible default settings (`DEFAULT_VISIBILITY=private`, `PUBLIC_CACHE_CONTROL`, `CORS_ALLOWED_ORIGINS=*`, `BUCKET_LABEL=assets`, `MAX_UPLOAD_SIZE`). Adjust any of them later with `everyapp configure ezcdn`.
+- Opens the Console UI directly at `https://ezcdn.<your-gateway-domain>/` behind your Gateway's sign-in perimeter.
+- Serves public objects and signed private URLs at `https://ezcdn.<your-gateway-domain>/o/<key>`.
+
+### Local development with EveryApp Gateway
+
+```sh
+pnpm dev:everyapp
+```
+
+---
+
+## Option 2: Standalone Cloudflare Workers (Custom Domain)
+
+### 1. Local development
 
 ```bash
 pnpm install
-```
-
-### 2. Local development
-
-Create a `.dev.vars` file from the example:
-
-```bash
 cp .dev.vars.example .dev.vars
-```
-
-Edit `.dev.vars` and set `API_KEY`, then start the local Worker (uses a local emulated R2 bucket automatically):
-
-```bash
+# Edit .dev.vars and set API_KEY
 pnpm dev
 ```
 
 Open `http://localhost:8787` (redirects to `/_console`) and sign in with your `API_KEY`.
 
-### 3. Deploy to Cloudflare (with custom domain)
+### 2. Deploy to Cloudflare with a custom domain
 
 1. Create your R2 bucket:
 
@@ -81,27 +109,29 @@ pnpm deploy
 Now:
 - Console UI: `https://assets.yourdomain.com/_console`
 - API Reference: `https://assets.yourdomain.com/api/v1/docs`
-- Public & private objects: `https://assets.yourdomain.com/<path/to/object>`
+- Direct objects: `https://assets.yourdomain.com/<path/to/object>` (also reachable at `/o/<path/to/object>`)
+
+---
 
 ## Configuration
 
-### Secrets (`wrangler secret put` / `.dev.vars`)
+### Secrets
 
-| Secret | Required | Description |
-| --- | --- | --- |
-| `API_KEY` | Yes | Admin key for the management API (`X-API-Key` / `Bearer`) and console sign-in. |
-| `SIGNING_SECRET` | No | Dedicated HMAC-SHA256 secret for signed URLs. Defaults to an isolated key derived from `API_KEY`. |
+| Secret | Standalone | EveryApp | Description |
+| --- | --- | --- | --- |
+| `API_KEY` | Required (`wrangler secret put API_KEY`) | Not used (Gateway handles sign-in) | Admin key for standalone management API (`X-API-Key` / `Bearer`) and console sign-in. |
+| `SIGNING_SECRET` | Optional (derives from `API_KEY`) | Auto-generated on deploy | HMAC-SHA256 secret for time-limited signed URLs. |
 
-### Variables (`wrangler.jsonc` -> `vars`)
+### Settings / Variables (`wrangler.jsonc` or `everyapp configure ezcdn`)
 
 | Variable | Default | Description |
 | --- | --- | --- |
 | `DEFAULT_VISIBILITY` | `"private"` | Fallback visibility (`"private"` or `"public"`) for uploads without an explicit visibility and pre-existing R2 objects. |
 | `PUBLIC_CACHE_CONTROL` | `"public, max-age=3600, s-maxage=86400"` | Default `Cache-Control` header for public objects without a per-object override. |
-| `CONSOLE_ENABLED` | `"true"` | Set to `"false"` to disable `/_console` and the root `/` redirect. |
+| `CONSOLE_ENABLED` | `"true"` | Standalone only: set to `"false"` to disable `/_console` and the root `/` redirect. |
 | `CORS_ALLOWED_ORIGINS` | `"*"` | `"*"` or a comma-separated list of allowed origins for served objects. |
 | `MAX_UPLOAD_SIZE` | `"104857600"` | Maximum upload size in bytes (default 100 MiB). |
-| `PUBLIC_BASE_URL` | Request origin | Optional canonical base URL for generated object & signed URLs (e.g. `https://assets.yourdomain.com`). |
+| `PUBLIC_BASE_URL` | Request origin | Optional canonical base URL for generated object & signed URLs. |
 | `BUCKET_LABEL` | `"assets"` | Display label shown in the console UI and `/health`. |
 
 ## API Usage Examples
@@ -115,11 +145,9 @@ curl -X PUT "https://assets.yourdomain.com/api/v1/objects/images/logo.png?visibi
   --data-binary @logo.png
 ```
 
-Access it directly anywhere:
-
-```text
-https://assets.yourdomain.com/images/logo.png
-```
+Access it directly:
+- Standalone: `https://assets.yourdomain.com/images/logo.png`
+- EveryApp: `https://ezcdn.<your-gateway-domain>/o/images/logo.png`
 
 ### Upload a private object (multipart POST)
 
@@ -149,25 +177,21 @@ curl -X PATCH "https://assets.yourdomain.com/api/v1/objects/meta/images/logo.png
   -d '{"visibility": "private"}'
 ```
 
-### List objects & folders
-
-```bash
-curl "https://assets.yourdomain.com/api/v1/objects?prefix=images/&visibility=public" \
-  -H "X-API-Key: $API_KEY"
-```
-
 ## Reserved Top-Level Prefixes
 
-To avoid collisions between served object paths and Worker control routes, top-level prefixes `api/`, `_console/`, `o/`, `health`, and `everyapp-icon.svg` are reserved.
+To prevent collisions with Worker control routes, top-level prefixes `api/`, `_console/`, `o/`, `health`, and `everyapp-icon.svg` are reserved.
 
 ## Scripts
 
 ```bash
-pnpm dev          # Local Cloudflare Worker + emulated R2
-pnpm dev:remote   # Local Worker against remote R2 preview bucket
-pnpm deploy       # Minified production deploy
-pnpm test         # Run unit & Workers runtime integration tests (Vitest)
-pnpm typecheck    # TypeScript check
-pnpm lint         # Biome lint & format check
-pnpm format       # Auto-format with Biome
+pnpm dev              # Standalone local Worker + emulated R2 (wrangler)
+pnpm dev:remote       # Standalone local Worker against remote R2 preview bucket
+pnpm dev:everyapp     # Local EveryApp Gateway + R2 (everyapp dev)
+pnpm deploy           # Standalone Cloudflare Workers deploy (wrangler)
+pnpm deploy:everyapp  # Deploy to your EveryApp Gateway (everyapp deploy)
+pnpm release:everyapp # Pack everyapp-release.tar.gz for `everyapp install`
+pnpm test             # Run unit, standalone, and EveryApp integration tests
+pnpm typecheck        # TypeScript check
+pnpm lint             # Biome lint & format check
+pnpm format           # Auto-format with Biome
 ```

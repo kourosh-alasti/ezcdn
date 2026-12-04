@@ -1,11 +1,14 @@
+import { type EveryAppUser, getEveryAppUser } from "@every-app/sdk/server";
 import type { Context } from "hono";
 import { getCookie } from "hono/cookie";
 import { createMiddleware } from "hono/factory";
 import type { HonoContext } from "../ctx";
+import { isEveryAppRuntime } from "../ctx";
 import { SESSION_COOKIE_NAME, timingSafeEqual, verifySessionToken } from "../lib/crypto";
 
 export type AuthCheckResult =
-	| { authorized: true; method: "api-key" | "session" }
+	| { authorized: true; method: "everyapp"; user: EveryAppUser }
+	| { authorized: true; method: "api-key" | "session"; user: null }
 	| { authorized: false; reason: "unconfigured" | "unauthorized" };
 
 function extractApiKey(ctx: Context<HonoContext>): string | null {
@@ -22,6 +25,19 @@ function extractApiKey(ctx: Context<HonoContext>): string | null {
 }
 
 export async function checkRequestAuth(ctx: Context<HonoContext>): Promise<AuthCheckResult> {
+	// Inside EveryApp, the Gateway is the sole identity boundary.
+	if (isEveryAppRuntime(ctx.env)) {
+		try {
+			const user = await getEveryAppUser(ctx.req.raw, ctx.env);
+			if (user) {
+				return { authorized: true, method: "everyapp", user };
+			}
+		} catch {
+			// Unauthenticated or invalid identity token
+		}
+		return { authorized: false, reason: "unauthorized" };
+	}
+
 	const configuredKey = ctx.env.API_KEY?.trim();
 	if (!configuredKey) {
 		return { authorized: false, reason: "unconfigured" };
@@ -31,7 +47,7 @@ export async function checkRequestAuth(ctx: Context<HonoContext>): Promise<AuthC
 	if (providedKey) {
 		const matches = await timingSafeEqual(providedKey, configuredKey);
 		if (matches) {
-			return { authorized: true, method: "api-key" };
+			return { authorized: true, method: "api-key", user: null };
 		}
 		return { authorized: false, reason: "unauthorized" };
 	}
@@ -40,7 +56,7 @@ export async function checkRequestAuth(ctx: Context<HonoContext>): Promise<AuthC
 	if (sessionCookie) {
 		const valid = await verifySessionToken(ctx.env, sessionCookie);
 		if (valid) {
-			return { authorized: true, method: "session" };
+			return { authorized: true, method: "session", user: null };
 		}
 	}
 
@@ -64,12 +80,15 @@ export const requireAuth = createMiddleware<HonoContext>(async (ctx, next) => {
 		return ctx.json(
 			{
 				success: false,
-				error: "Unauthorized: Provide a valid X-API-Key, Bearer token, or console session.",
+				error: isEveryAppRuntime(ctx.env)
+					? "Unauthorized: Sign in through the EveryApp Gateway."
+					: "Unauthorized: Provide a valid X-API-Key, Bearer token, or console session.",
 			},
 			401,
 		);
 	}
 
 	ctx.set("authMethod", result.method);
+	ctx.set("everyAppUser", result.user);
 	await next();
 });
