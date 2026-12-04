@@ -247,6 +247,10 @@ export const tools = defineTools(
 				const baseUrl = resolveBaseUrl(context.request.url, env);
 				const key = requireValidKey(input.key, true);
 
+				if (config.maxUploadSize === 0) {
+					throw new ToolError("Uploads are disabled by MAX_UPLOAD_SIZE");
+				}
+
 				const body = textEncoder.encode(input.content);
 				if (body.byteLength > config.maxUploadSize) {
 					throw new ToolError(
@@ -417,19 +421,15 @@ export const tools = defineTools(
 		},
 
 		copy_object: {
-			title: "Copy or move object",
+			title: "Copy object",
 			description:
-				"Copy an object to a new key, optionally deleting the source key (rename/move) or replacing an existing destination when overwrite is true.",
+				"Copy an object to a new key. Set overwrite to true to replace an existing destination.",
 			risk: "write",
 			destructive: true,
 			input: z
 				.object({
 					sourceKey: z.string().min(1).describe("Existing literal source key"),
 					destinationKey: z.string().min(1).describe("Literal destination key"),
-					deleteSource: z
-						.boolean()
-						.optional()
-						.describe("Set true to move/rename (deletes sourceKey after copy)"),
 					overwrite: z
 						.boolean()
 						.optional()
@@ -445,7 +445,6 @@ export const tools = defineTools(
 				const destinationKey = requireValidKey(input.destinationKey, true);
 
 				const bucket = getBucket(env);
-				const prevSrc = await bucket.head(sourceKey);
 				const prevDst = await bucket.head(destinationKey);
 
 				const result = await copyR2Object(bucket, sourceKey, destinationKey, {
@@ -464,10 +463,6 @@ export const tools = defineTools(
 					);
 				}
 
-				if (input.deleteSource && sourceKey !== destinationKey) {
-					await bucket.delete(sourceKey);
-					await purgeEdgeCache(baseUrl, sourceKey, prevSrc?.version);
-				}
 				await purgeEdgeCache(baseUrl, destinationKey, prevDst?.version);
 
 				return serializeR2Object(

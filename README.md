@@ -130,7 +130,7 @@ Now:
 | `PUBLIC_CACHE_CONTROL` | `"public, max-age=3600, s-maxage=86400"` | Default `Cache-Control` header for public objects without a per-object override. |
 | `CONSOLE_ENABLED` | `"true"` | Standalone only: set to `"false"` to disable `/_console` and the root `/` redirect. |
 | `CORS_ALLOWED_ORIGINS` | `"*"` | `"*"` or a comma-separated list of allowed origins for served objects. |
-| `MAX_UPLOAD_SIZE` | `"104857600"` | Maximum upload size in bytes (default 100 MiB). |
+| `MAX_UPLOAD_SIZE` | `"104857600"` | Maximum upload size in whole bytes (default 100 MiB). Zero and invalid values disable uploads. |
 | `PUBLIC_BASE_URL` | Request origin | Optional canonical base URL for generated object & signed URLs. |
 | `BUCKET_LABEL` | `"assets"` | Display label shown in the console UI and `/health`. |
 

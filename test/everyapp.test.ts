@@ -144,11 +144,19 @@ describe("EveryApp runtime & MCP tools integration", () => {
 		expect(await anonPubRes.text()).toBe("public-banner");
 		await Promise.all(anonPubCtx.waited);
 
-		// Anonymous visitor on /o/** gets 404 for private object (hides existence)
-		const anonPrivReq = await publicRequest("https://ezcdn.apps.example.com/o/ea-test/secret.txt");
-		const anonPrivRes = await entry.fetch(anonPrivReq, env, testContext());
-		expect(anonPrivRes.status).toBe(404);
-		await anonPrivRes.text();
+		const missingReq = await publicRequest("https://ezcdn.apps.example.com/o/ea-test/missing.txt");
+		const missingRes = await entry.fetch(missingReq, env, testContext());
+		expect(missingRes.status).toBe(404);
+		const missingBody = await missingRes.text();
+		for (const headers of [undefined, { Authorization: "Bearer rejected" }]) {
+			const privateReq = await publicRequest(
+				"https://ezcdn.apps.example.com/o/ea-test/secret.txt",
+				{ headers },
+			);
+			const privateRes = await entry.fetch(privateReq, env, testContext());
+			expect(privateRes.status).toBe(404);
+			expect(await privateRes.text()).toBe(missingBody);
+		}
 
 		// Signed-in EveryApp member CAN fetch the private object directly (for console previews)
 		const memberPrivReq = await testRequest("https://ezcdn.apps.example.com/o/ea-test/secret.txt", {
@@ -175,6 +183,13 @@ describe("EveryApp runtime & MCP tools integration", () => {
 		expect(signedAnonRes.status).toBe(200);
 		expect(await signedAnonRes.text()).toBe("private-secret");
 
+		const expiredUrl = new URL(signJson.data.url);
+		expiredUrl.searchParams.set("expires", "1");
+		const expiredReq = await publicRequest(expiredUrl.toString());
+		const expiredRes = await entry.fetch(expiredReq, env, testContext());
+		expect(expiredRes.status).toBe(404);
+		expect(await expiredRes.text()).toBe(missingBody);
+
 		// Clean up
 		const cleanupReq = await testRequest(
 			"https://ezcdn.apps.example.com/api/v1/objects/batch-delete",
@@ -190,6 +205,31 @@ describe("EveryApp runtime & MCP tools integration", () => {
 		await cleanupRes.text();
 	});
 
+	it.each(["0", "-1"])("blocks even empty uploads with MAX_UPLOAD_SIZE=%s", async (limit) => {
+		const env = makeEveryAppEnv({ MAX_UPLOAD_SIZE: limit });
+		const objectsUrl = "https://ezcdn.apps.example.com/api/v1/objects";
+		const key = "mcp/empty.txt";
+		const form = new FormData();
+		form.set("file", new File([], "empty.txt"));
+		form.set("key", key);
+		const multipart = await testRequest(objectsUrl, { appId: "ezcdn", method: "POST", body: form });
+		const raw = await testRequest(`${objectsUrl}/${key}`, { appId: "ezcdn", method: "PUT" });
+		for (const request of [multipart, raw]) {
+			const response = await entry.fetch(request, env, testContext());
+			expect(response.status).toBe(413);
+			await response.text();
+		}
+
+		const upload = await callTool(
+			entry,
+			"put_text_object",
+			{ key, content: "" },
+			{ env, ctx: testContext() },
+		);
+		expect("result" in upload && upload.result.isError).toBe(true);
+		expect(await env.assets?.head(key)).toBeNull();
+	});
+
 	it("exposes MCP agent tools with destructive hints, MAX_UPLOAD_SIZE, literal %20 keys, and scope enforcement", async () => {
 		const env = makeEveryAppEnv({ MAX_UPLOAD_SIZE: "64" });
 
@@ -198,6 +238,7 @@ describe("EveryApp runtime & MCP tools integration", () => {
 		expect(byName.has("list_objects")).toBe(true);
 		expect(byName.get("put_text_object")?.annotations?.destructiveHint).toBe(true);
 		expect(byName.get("copy_object")?.annotations?.destructiveHint).toBe(true);
+		expect(byName.get("copy_object")?.inputSchema.properties).not.toHaveProperty("deleteSource");
 		expect(byName.get("delete_object")?.annotations?.destructiveHint).toBe(true);
 
 		// Read-only MCP connection cannot invoke a write tool
@@ -226,6 +267,19 @@ describe("EveryApp runtime & MCP tools integration", () => {
 			{ env, ctx: testContext() },
 		);
 		expect("result" in putPct && !putPct.result.isError).toBe(true);
+
+		const copyKey = "mcp/copy.txt";
+		const copy = await callTool(
+			entry,
+			"copy_object",
+			{ sourceKey: "mcp/sales%20report.txt", destinationKey: copyKey },
+			{ env, ctx: testContext() },
+		);
+		expect("result" in copy && !copy.result.isError).toBe(true);
+		expect(await env.assets?.head("mcp/sales%20report.txt")).toBeTruthy();
+		const copied = await env.assets?.get(copyKey);
+		expect(await copied?.text()).toBe("literal-percent");
+		await env.assets?.delete(copyKey);
 
 		const putSpace = await callTool(
 			entry,

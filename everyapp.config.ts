@@ -61,7 +61,7 @@ export default defineEveryApp({
 		},
 		{
 			name: "MAX_UPLOAD_SIZE",
-			why: "Maximum allowed upload size in bytes.",
+			why: "Maximum upload size in bytes as a whole number. Set 0 to disable uploads.",
 			type: "number",
 			default: "104857600",
 		},

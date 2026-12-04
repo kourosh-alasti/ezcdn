@@ -79,9 +79,9 @@ function buildOpenApiSpec(serverUrl: string) {
 						"200": { description: "Object body" },
 						"206": { description: "Partial content (Range request)" },
 						"304": { description: "Not modified" },
-						"401": { description: "Private object requires authentication" },
-						"403": { description: "Invalid or expired signed URL" },
-						"404": { description: "Object not found" },
+						"401": { description: "Standalone API credentials rejected" },
+						"403": { description: "Invalid or expired signed URL in standalone mode" },
+						"404": { description: "Object missing or private without access" },
 					},
 				},
 			},
@@ -208,7 +208,7 @@ function buildOpenApiSpec(serverUrl: string) {
 					},
 					responses: {
 						"201": { description: "Object uploaded" },
-						"413": { description: "Payload exceeds MAX_UPLOAD_SIZE" },
+						"413": { description: "Uploads disabled or payload exceeds MAX_UPLOAD_SIZE" },
 					},
 				},
 			},
@@ -239,7 +239,10 @@ function buildOpenApiSpec(serverUrl: string) {
 						required: true,
 						content: { "*/*": { schema: { type: "string", format: "binary" } } },
 					},
-					responses: { "201": { description: "Object stored" } },
+					responses: {
+						"201": { description: "Object stored" },
+						"413": { description: "Uploads disabled or payload exceeds MAX_UPLOAD_SIZE" },
+					},
 				},
 				delete: {
 					tags: ["Objects"],

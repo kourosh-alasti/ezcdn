@@ -75,9 +75,9 @@ export function getConfig(env: Bindings): AppConfig {
 	const consoleEnabled = env.CONSOLE_ENABLED?.trim().toLowerCase() !== "false";
 	const corsAllowedOrigins = env.CORS_ALLOWED_ORIGINS?.trim() || "*";
 
-	const parsedMaxSize = Number(env.MAX_UPLOAD_SIZE);
+	const parsedMaxSize = Number(env.MAX_UPLOAD_SIZE?.trim() || DEFAULT_MAX_UPLOAD_SIZE);
 	const maxUploadSize =
-		Number.isFinite(parsedMaxSize) && parsedMaxSize > 0 ? parsedMaxSize : DEFAULT_MAX_UPLOAD_SIZE;
+		Number.isSafeInteger(parsedMaxSize) && parsedMaxSize >= 0 ? parsedMaxSize : 0;
 
 	const publicBaseUrl = env.PUBLIC_BASE_URL?.trim().replace(/\/+$/, "") || null;
 	const bucketLabel = env.BUCKET_LABEL?.trim() || "assets";

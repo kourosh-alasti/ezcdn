@@ -1,7 +1,7 @@
 import type { Context } from "hono";
 import { Hono } from "hono";
 import type { HonoContext, Visibility } from "../ctx";
-import { getBucket, getConfig } from "../ctx";
+import { getBucket, getConfig, isEveryAppRuntime } from "../ctx";
 import { verifySignedRequest } from "../lib/crypto";
 import {
 	buildObjectUrlPath,
@@ -222,12 +222,13 @@ async function authorizePrivateObject(
 	requestOrigin: string | undefined,
 	allowedOrigins: string,
 ): Promise<Response | null> {
+	const isEveryApp = isEveryAppRuntime(ctx.env);
 	const signedCheck = await verifySignedRequest(ctx.env, key, url);
 	if (signedCheck.valid) {
 		return null;
 	}
 
-	if (signedCheck.reason === "expired" || signedCheck.reason === "invalid") {
+	if (!isEveryApp && (signedCheck.reason === "expired" || signedCheck.reason === "invalid")) {
 		const headers = new Headers({
 			"Content-Type": "application/json; charset=utf-8",
 			"Cache-Control": "private, no-store",
@@ -246,13 +247,12 @@ async function authorizePrivateObject(
 		return null;
 	}
 
-	// If explicit API credentials were presented and rejected, return 401.
-	// For anonymous callers with no credentials or signature, return 404 to avoid
-	// leaking whether a guessed private object key exists.
+	// EveryApp callers without valid access receive the same response as a missing key.
+	// In standalone mode, retain 401 for callers who supplied API credentials.
 	const presentedCredentials = Boolean(
 		ctx.req.header("authorization") || ctx.req.header("x-api-key"),
 	);
-	if (!presentedCredentials) {
+	if (isEveryApp || !presentedCredentials) {
 		return notFoundResponse(requestOrigin, allowedOrigins);
 	}
 
