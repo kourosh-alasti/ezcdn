@@ -21,8 +21,8 @@ function asBindings(raw: unknown): Bindings {
 	return raw as Bindings;
 }
 
-function requireValidKey(literalKey: string): string {
-	const check = validateObjectKey(literalKey);
+function requireValidKey(literalKey: string, rejectFolderMarkerBasename = false): string {
+	const check = validateObjectKey(literalKey, { rejectFolderMarkerBasename });
 	if (!check.ok) {
 		throw new ToolError(check.error);
 	}
@@ -245,7 +245,7 @@ export const tools = defineTools(
 				const env = asBindings(context.env);
 				const config = getConfig(env);
 				const baseUrl = resolveBaseUrl(context.request.url, env);
-				const key = requireValidKey(input.key);
+				const key = requireValidKey(input.key, true);
 
 				const body = textEncoder.encode(input.content);
 				if (body.byteLength > config.maxUploadSize) {
@@ -275,7 +275,7 @@ export const tools = defineTools(
 					throw new ToolError("Failed to store object in R2");
 				}
 
-				await purgeEdgeCache(baseUrl, key, previous?.etag);
+				await purgeEdgeCache(baseUrl, key, previous?.version);
 				return serializeR2Object(
 					putResult,
 					baseUrl,
@@ -349,7 +349,7 @@ export const tools = defineTools(
 					);
 				}
 
-				await purgeEdgeCache(baseUrl, key, existing.etag);
+				await purgeEdgeCache(baseUrl, key, existing.version);
 				return serializeR2Object(
 					updated.object,
 					baseUrl,
@@ -442,7 +442,7 @@ export const tools = defineTools(
 				const config = getConfig(env);
 				const baseUrl = resolveBaseUrl(context.request.url, env);
 				const sourceKey = requireValidKey(input.sourceKey);
-				const destinationKey = requireValidKey(input.destinationKey);
+				const destinationKey = requireValidKey(input.destinationKey, true);
 
 				const bucket = getBucket(env);
 				const prevSrc = await bucket.head(sourceKey);
@@ -466,9 +466,9 @@ export const tools = defineTools(
 
 				if (input.deleteSource && sourceKey !== destinationKey) {
 					await bucket.delete(sourceKey);
-					await purgeEdgeCache(baseUrl, sourceKey, prevSrc?.etag);
+					await purgeEdgeCache(baseUrl, sourceKey, prevSrc?.version);
 				}
-				await purgeEdgeCache(baseUrl, destinationKey, prevDst?.etag);
+				await purgeEdgeCache(baseUrl, destinationKey, prevDst?.version);
 
 				return serializeR2Object(
 					result.object,
@@ -501,7 +501,7 @@ export const tools = defineTools(
 				}
 
 				await bucket.delete(key);
-				await purgeEdgeCache(baseUrl, key, head.etag);
+				await purgeEdgeCache(baseUrl, key, head.version);
 				return { deleted: true, key };
 			},
 		},
