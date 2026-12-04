@@ -1,5 +1,4 @@
 import { Hono } from "hono";
-import { logger } from "hono/logger";
 import type { HonoContext } from "./ctx";
 import { getConfig } from "./ctx";
 import { requireAuth } from "./middleware/auth";
@@ -12,7 +11,13 @@ import { createServeRoute } from "./routes/serve";
 
 const app = new Hono<HonoContext>();
 
-app.use("*", logger());
+// Log requests without query strings so signed URLs (?expires=...&sig=...) are never exposed in logs
+app.use("*", async (ctx, next) => {
+	const start = Date.now();
+	await next();
+	const pathname = new URL(ctx.req.url).pathname;
+	console.log(`${ctx.req.method} ${pathname} ${ctx.res.status} ${Date.now() - start}ms`);
+});
 
 // Health endpoint
 app.get("/health", (ctx) => {

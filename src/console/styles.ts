@@ -682,9 +682,30 @@ a:hover { text-decoration: underline; }
 .toast-error { border-color: var(--danger); color: var(--danger); }
 .toast-success { border-color: var(--public); }
 
+.mobile-menu-btn { display: none; }
+.sidebar-backdrop { display: none; }
+
 @media (max-width: 820px) {
 	.app-shell { grid-template-columns: 1fr; }
-	.sidebar { display: none; }
+	.mobile-menu-btn { display: inline-flex; }
+	.sidebar {
+		position: fixed;
+		inset: 0 auto 0 0;
+		width: 268px;
+		max-width: 82vw;
+		z-index: 80;
+		transform: translateX(-100%);
+		transition: transform 0.18s ease;
+		box-shadow: var(--shadow);
+	}
+	.sidebar.open { transform: translateX(0); }
+	.sidebar-backdrop.open {
+		display: block;
+		position: fixed;
+		inset: 0;
+		background: rgba(0, 0, 0, 0.55);
+		z-index: 75;
+	}
 	.search-wrap { width: 150px; }
 }
 `;

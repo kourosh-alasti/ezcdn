@@ -16,10 +16,12 @@ function authHeaders(extra?: Record<string, string>): HeadersInit {
  */
 async function req(url: string, init?: RequestInit) {
 	const res = await SELF.fetch(url, init);
-	const text = await res.text();
+	const buf = await res.arrayBuffer();
+	const text = new TextDecoder().decode(buf);
 	return {
 		status: res.status,
 		headers: res.headers,
+		buf,
 		text,
 		json: <T = unknown>() => JSON.parse(text) as T,
 	};
@@ -43,6 +45,7 @@ describe("ezcdn Worker integration", () => {
 		expect(consoleRes.headers.get("content-type")).toContain("text/html");
 		expect(consoleRes.headers.get("x-frame-options")).toBe("DENY");
 		expect(consoleRes.text).toContain("ezcdn console");
+		expect(consoleRes.text).toContain("mobile-menu-btn");
 
 		const specRes = await req("http://assets.example.com/api/v1/openapi.json");
 		expect(specRes.status).toBe(200);
@@ -88,13 +91,11 @@ describe("ezcdn Worker integration", () => {
 		expect(sessionJson.data.authenticated).toBe(true);
 		expect(sessionJson.data.authMethod).toBe("session");
 
-		// Session cookie grants access to management API
 		const listWithCookie = await req("http://assets.example.com/api/v1/objects", {
 			headers: { Cookie: cookiePair },
 		});
 		expect(listWithCookie.status).toBe(200);
 
-		// Bearer token auth also works
 		const listWithBearer = await req("http://assets.example.com/api/v1/objects", {
 			headers: { Authorization: `Bearer ${API_KEY}` },
 		});
@@ -107,7 +108,7 @@ describe("ezcdn Worker integration", () => {
 		expect(logoutRes.status).toBe(200);
 	});
 
-	it("uploads and serves public assets with MIME inference, ETag/304, HEAD, Range/206, download, and CORS", async () => {
+	it("uploads and serves public assets with MIME inference, ETag/304, HEAD, Range/If-Range, download, CSP sandbox, and CORS", async () => {
 		const payload = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
 		const putRes = await req(
 			"http://assets.example.com/api/v1/objects/public-test/sample.txt?visibility=public",
@@ -147,21 +148,29 @@ describe("ezcdn Worker integration", () => {
 		});
 		expect(notModified.status).toBe(304);
 
-		// HEAD request
+		// HEAD request (even with Range header) returns 200 with full Content-Length and empty body
 		const headRes = await req("http://assets.example.com/public-test/sample.txt", {
 			method: "HEAD",
+			headers: { Range: "bytes=0-9" },
 		});
 		expect(headRes.status).toBe(200);
 		expect(headRes.headers.get("content-length")).toBe(String(payload.length));
 		expect(headRes.text).toBe("");
 
-		// Range request (206 Partial Content)
+		// Range request with matching If-Range (206 Partial Content)
 		const rangeRes = await req("http://assets.example.com/public-test/sample.txt", {
-			headers: { Range: "bytes=0-9" },
+			headers: { Range: "bytes=0-9", "If-Range": etag },
 		});
 		expect(rangeRes.status).toBe(206);
 		expect(rangeRes.headers.get("content-range")).toBe(`bytes 0-9/${payload.length}`);
 		expect(rangeRes.text).toBe("0123456789");
+
+		// Stale If-Range ignores Range and returns full 200 representation
+		const staleIfRange = await req("http://assets.example.com/public-test/sample.txt", {
+			headers: { Range: "bytes=0-9", "If-Range": '"stale-etag"' },
+		});
+		expect(staleIfRange.status).toBe(200);
+		expect(staleIfRange.text).toBe(payload);
 
 		// Out-of-bounds Range (416)
 		const badRange = await req("http://assets.example.com/public-test/sample.txt", {
@@ -175,18 +184,65 @@ describe("ezcdn Worker integration", () => {
 		expect(dlRes.headers.get("content-disposition")).toContain('attachment; filename="sample.txt"');
 		expect(dlRes.text).toBe(payload);
 
-		// CORS preflight
+		// CORS preflight includes If-Range
 		const optRes = await req("http://assets.example.com/public-test/sample.txt", {
 			method: "OPTIONS",
 		});
 		expect(optRes.status).toBe(204);
 		expect(optRes.headers.get("access-control-allow-origin")).toBe("*");
+		expect(optRes.headers.get("access-control-allow-headers")).toContain("If-Range");
+
+		// Active HTML uploads are sandboxed via CSP so scripts cannot access console cookies
+		const htmlPut = await req(
+			"http://assets.example.com/api/v1/objects/public-test/page.html?visibility=public",
+			{
+				method: "PUT",
+				headers: authHeaders(),
+				body: new TextEncoder().encode("<html><body><script>alert(1)</script></body></html>"),
+			},
+		);
+		expect(htmlPut.status).toBe(201);
+		const htmlGet = await req("http://assets.example.com/public-test/page.html");
+		expect(htmlGet.status).toBe(200);
+		expect(htmlGet.headers.get("content-security-policy")).toContain("sandbox");
 	});
 
-	it("protects private objects and allows access via API key or HMAC signed URL", async () => {
+	it("serves precompressed gzip objects without double-compression", async () => {
+		const original = "hello precompressed asset ".repeat(20);
+		const cs = new CompressionStream("gzip");
+		const writer = cs.writable.getWriter();
+		await writer.write(new TextEncoder().encode(original));
+		await writer.close();
+		const gzipped = await new Response(cs.readable).arrayBuffer();
+
+		const putRes = await req(
+			"http://assets.example.com/api/v1/objects/gzip-test/bundle.js?visibility=public",
+			{
+				method: "PUT",
+				headers: authHeaders({
+					"Content-Type": "text/javascript; charset=utf-8",
+					"Content-Encoding": "gzip",
+				}),
+				body: gzipped,
+			},
+		);
+		expect(putRes.status).toBe(201);
+
+		// Fetch decodes Content-Encoding: gzip once -> yields exact original plaintext (no double-compression)
+		const getRes = await req("http://assets.example.com/gzip-test/bundle.js");
+		expect(getRes.status).toBe(200);
+		expect(getRes.headers.get("content-encoding")).toBe("gzip");
+		expect(getRes.text).toBe(original);
+
+		// Second fetch (edge cache HIT) also yields exact original plaintext
+		const hitRes = await req("http://assets.example.com/gzip-test/bundle.js");
+		expect(hitRes.status).toBe(200);
+		expect(hitRes.text).toBe(original);
+	});
+
+	it("protects private objects (404 anonymous, 401 bad creds, 403 bad sig) and allows API key or HMAC signed URL", async () => {
 		const secretBody = JSON.stringify({ secret: "top-secret-42" });
 
-		// Multipart upload with default visibility (private)
 		const form = new FormData();
 		form.append("file", new File([secretBody], "config.json", { type: "application/json" }));
 		form.append("prefix", "private-docs");
@@ -203,11 +259,17 @@ describe("ezcdn Worker integration", () => {
 		expect(uploadJson.data.key).toBe("private-docs/config.json");
 		expect(uploadJson.data.visibility).toBe("private");
 
-		// Unauthenticated access is blocked (401)
+		// Anonymous unauthenticated request gets 404 (hides private key existence)
 		const unauthGet = await req("http://assets.example.com/private-docs/config.json");
-		expect(unauthGet.status).toBe(401);
+		expect(unauthGet.status).toBe(404);
 
-		// API key header grants direct access
+		// Invalid API key gets 401
+		const badAuthGet = await req("http://assets.example.com/private-docs/config.json", {
+			headers: { "X-API-Key": "wrong-key" },
+		});
+		expect(badAuthGet.status).toBe(401);
+
+		// Valid API key header grants direct access
 		const authGet = await req("http://assets.example.com/private-docs/config.json", {
 			headers: authHeaders(),
 		});
@@ -232,7 +294,7 @@ describe("ezcdn Worker integration", () => {
 		expect(signedUrl).toContain("sig=");
 		expect(signedUrl).toContain("download=1");
 
-		// Signed URL works without any auth headers
+		// Signed URL works without auth headers
 		const signedGet = await req(signedUrl);
 		expect(signedGet.status).toBe(200);
 		expect(signedGet.headers.get("content-disposition")).toContain(
@@ -240,7 +302,7 @@ describe("ezcdn Worker integration", () => {
 		);
 		expect(signedGet.text).toBe(secretBody);
 
-		// Tampering with signed URL parameters fails (403)
+		// Tampering with signed URL fails (403)
 		const tamperedUrl = signedUrl.replace("download=1", "download=0");
 		const tamperedGet = await req(tamperedUrl);
 		expect(tamperedGet.status).toBe(403);
@@ -252,8 +314,64 @@ describe("ezcdn Worker integration", () => {
 		expect(expiredGet.status).toBe(403);
 	});
 
-	it("supports metadata inspection/patching, visibility toggling, folders, copy/move, stats, and batch delete", async () => {
-		// Create folder
+	it("preserves distinct literal percent keys across upload, listing, signing, and bulk delete", async () => {
+		const putEncoded = await req(
+			"http://assets.example.com/api/v1/objects/pct-test/report%2520final.pdf?visibility=public",
+			{
+				method: "PUT",
+				headers: authHeaders(),
+				body: new TextEncoder().encode("literal-percent-body"),
+			},
+		);
+		expect(putEncoded.status).toBe(201);
+		expect(putEncoded.json<{ data: { key: string } }>().data.key).toBe(
+			"pct-test/report%20final.pdf",
+		);
+
+		const putSpace = await req(
+			"http://assets.example.com/api/v1/objects/pct-test/report%20final.pdf?visibility=public",
+			{
+				method: "PUT",
+				headers: authHeaders(),
+				body: new TextEncoder().encode("space-body"),
+			},
+		);
+		expect(putSpace.status).toBe(201);
+		expect(putSpace.json<{ data: { key: string } }>().data.key).toBe("pct-test/report final.pdf");
+
+		// Bulk delete ONLY the literal-percent key; space key must remain intact!
+		const delRes = await req("http://assets.example.com/api/v1/objects/batch-delete", {
+			method: "POST",
+			headers: authHeaders({ "Content-Type": "application/json" }),
+			body: JSON.stringify({ keys: ["pct-test/report%20final.pdf"] }),
+		});
+		expect(delRes.status).toBe(200);
+
+		const pctGone = await req("http://assets.example.com/pct-test/report%2520final.pdf");
+		expect(pctGone.status).toBe(404);
+
+		const spaceStillThere = await req("http://assets.example.com/pct-test/report%20final.pdf");
+		expect(spaceStillThere.status).toBe(200);
+		expect(spaceStillThere.text).toBe("space-body");
+
+		// Cleanup
+		await req("http://assets.example.com/api/v1/objects/batch-delete", {
+			method: "POST",
+			headers: authHeaders({ "Content-Type": "application/json" }),
+			body: JSON.stringify({ prefixes: ["pct-test/"] }),
+		});
+	});
+
+	it("supports metadata patching, visibility revocation, folder markers, safe copy/move (409 conflict), stats, and batch delete", async () => {
+		// Reject ordinary upload to reserved .ezcdn_folder marker basename
+		const markerUpload = await req("http://assets.example.com/api/v1/objects/media/.ezcdn_folder", {
+			method: "PUT",
+			headers: authHeaders(),
+			body: new TextEncoder().encode("nope"),
+		});
+		expect(markerUpload.status).toBe(400);
+
+		// Create folder (idempotent)
 		const folderRes = await req("http://assets.example.com/api/v1/objects/folders", {
 			method: "POST",
 			headers: authHeaders({ "Content-Type": "application/json" }),
@@ -261,13 +379,47 @@ describe("ezcdn Worker integration", () => {
 		});
 		expect(folderRes.status).toBe(201);
 
-		// Upload an object inside the folder (raw bytes without Content-Type -> auto-inferred as image/svg+xml)
+		const folderAgain = await req("http://assets.example.com/api/v1/objects/folders", {
+			method: "POST",
+			headers: authHeaders({ "Content-Type": "application/json" }),
+			body: JSON.stringify({ prefix: "media/icons" }),
+		});
+		expect(folderAgain.status).toBe(200);
+
+		// Upload two objects inside the folder
 		const putRes = await req("http://assets.example.com/api/v1/objects/media/icons/star.svg", {
 			method: "PUT",
 			headers: authHeaders({ "X-Ezcdn-Visibility": "private" }),
 			body: new TextEncoder().encode("<svg></svg>"),
 		});
 		expect(putRes.status).toBe(201);
+
+		const putExisting = await req(
+			"http://assets.example.com/api/v1/objects/media/icons/existing.svg",
+			{
+				method: "PUT",
+				headers: authHeaders({ "X-Ezcdn-Visibility": "public" }),
+				body: new TextEncoder().encode("<svg id='orig'></svg>"),
+			},
+		);
+		expect(putExisting.status).toBe(201);
+
+		// Copy refuses silent overwrite by default (409 Conflict)
+		const conflictMove = await req("http://assets.example.com/api/v1/objects/copy", {
+			method: "POST",
+			headers: authHeaders({ "Content-Type": "application/json" }),
+			body: JSON.stringify({
+				sourceKey: "media/icons/star.svg",
+				destinationKey: "media/icons/existing.svg",
+				deleteSource: true,
+			}),
+		});
+		expect(conflictMove.status).toBe(409);
+
+		// Original existing.svg is untouched
+		const origCheck = await req("http://assets.example.com/media/icons/existing.svg");
+		expect(origCheck.status).toBe(200);
+		expect(origCheck.text).toBe("<svg id='orig'></svg>");
 
 		// List root folders
 		const rootListRes = await req("http://assets.example.com/api/v1/objects", {
@@ -281,9 +433,7 @@ describe("ezcdn Worker integration", () => {
 		// Inspect metadata
 		const metaRes = await req(
 			"http://assets.example.com/api/v1/objects/meta/media/icons/star.svg",
-			{
-				headers: authHeaders(),
-			},
+			{ headers: authHeaders() },
 		);
 		expect(metaRes.status).toBe(200);
 		const metaJson = metaRes.json<{
@@ -292,8 +442,8 @@ describe("ezcdn Worker integration", () => {
 		expect(metaJson.data.visibility).toBe("private");
 		expect(metaJson.data.contentType).toBe("image/svg+xml");
 
-		// Patch metadata: flip private -> public & add custom metadata
-		const patchRes = await req(
+		// Flip private -> public, fetch it, then flip back public -> private (revocation must take effect immediately!)
+		const patchPub = await req(
 			"http://assets.example.com/api/v1/objects/meta/media/icons/star.svg",
 			{
 				method: "PATCH",
@@ -305,14 +455,33 @@ describe("ezcdn Worker integration", () => {
 				}),
 			},
 		);
-		expect(patchRes.status).toBe(200);
+		expect(patchPub.status).toBe(200);
 
-		// Now publicly accessible without auth
 		const pubRes = await req("http://assets.example.com/media/icons/star.svg");
 		expect(pubRes.status).toBe(200);
 		expect(pubRes.text).toBe("<svg></svg>");
 
-		// Move/rename object
+		// Revoke visibility back to private -> immediately inaccessible to anonymous callers
+		const patchPriv = await req(
+			"http://assets.example.com/api/v1/objects/meta/media/icons/star.svg",
+			{
+				method: "PATCH",
+				headers: authHeaders({ "Content-Type": "application/json" }),
+				body: JSON.stringify({ visibility: "private" }),
+			},
+		);
+		expect(patchPriv.status).toBe(200);
+
+		const revokedRes = await req("http://assets.example.com/media/icons/star.svg");
+		expect(revokedRes.status).toBe(404);
+
+		// Flip back to public and move/rename to a new unused key
+		await req("http://assets.example.com/api/v1/objects/meta/media/icons/star.svg", {
+			method: "PATCH",
+			headers: authHeaders({ "Content-Type": "application/json" }),
+			body: JSON.stringify({ visibility: "public" }),
+		});
+
 		const moveRes = await req("http://assets.example.com/api/v1/objects/copy", {
 			method: "POST",
 			headers: authHeaders({ "Content-Type": "application/json" }),
@@ -338,8 +507,8 @@ describe("ezcdn Worker integration", () => {
 		const statsJson = statsRes.json<{
 			data: { totalObjects: number; publicCount: number; privateCount: number };
 		}>();
-		expect(statsJson.data.totalObjects).toBeGreaterThanOrEqual(1);
-		expect(statsJson.data.publicCount).toBeGreaterThanOrEqual(1);
+		expect(statsJson.data.totalObjects).toBeGreaterThanOrEqual(2);
+		expect(statsJson.data.publicCount).toBeGreaterThanOrEqual(2);
 
 		// Recursive prefix delete
 		const batchDel = await req("http://assets.example.com/api/v1/objects/batch-delete", {
@@ -349,7 +518,7 @@ describe("ezcdn Worker integration", () => {
 		});
 		expect(batchDel.status).toBe(200);
 		const delJson = batchDel.json<{ data: { deletedCount: number } }>();
-		expect(delJson.data.deletedCount).toBeGreaterThanOrEqual(2); // star-v2.svg + folder marker
+		expect(delJson.data.deletedCount).toBeGreaterThanOrEqual(3);
 
 		const afterDel = await req("http://assets.example.com/media/icons/star-v2.svg");
 		expect(afterDel.status).toBe(404);

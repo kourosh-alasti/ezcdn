@@ -44,7 +44,8 @@ function renderConsoleHtml(bucketLabel: string): string {
 
 	<!-- Main App Shell -->
 	<div id="app-view" class="app-shell hidden">
-		<aside class="sidebar">
+		<div id="sidebar-backdrop" class="sidebar-backdrop"></div>
+		<aside id="sidebar" class="sidebar">
 			<div class="brand-row">
 				<div class="brand-mark">ez</div>
 				<div>
@@ -95,7 +96,10 @@ function renderConsoleHtml(bucketLabel: string): string {
 
 		<main class="main">
 			<header class="topbar">
-				<div class="breadcrumbs" id="breadcrumbs"></div>
+				<div class="inline-row" style="min-width:0">
+					<button class="btn btn-sm mobile-menu-btn" id="mobile-menu-btn" type="button" aria-label="Open menu">Menu</button>
+					<div class="breadcrumbs" id="breadcrumbs"></div>
+				</div>
 				<div class="toolbar-actions">
 					<div class="search-wrap">
 						<span class="search-icon">/</span>

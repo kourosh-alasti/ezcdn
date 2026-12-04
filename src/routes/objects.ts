@@ -3,13 +3,19 @@ import { z } from "zod";
 import type { HonoContext, Visibility } from "../ctx";
 import { getBucket, getConfig, parseVisibility, resolveBaseUrl } from "../ctx";
 import { createSignedToken } from "../lib/crypto";
-import { encodeKeyPath, normalizeObjectKey, normalizePrefix } from "../lib/keys";
+import {
+	buildObjectUrlPath,
+	decodeAndValidateObjectKey,
+	validateObjectKey,
+	validatePrefix,
+} from "../lib/keys";
 import { inferContentType } from "../lib/mime";
 import {
 	copyR2Object,
 	deleteByPrefix,
 	FOLDER_MARKER_KEY,
 	getObjectVisibility,
+	isFolderMarkerObject,
 	purgeEdgeCache,
 	serializeR2Object,
 	VISIBILITY_META_KEY,
@@ -25,6 +31,7 @@ const copyObjectSchema = z.object({
 	sourceKey: z.string().min(1, "sourceKey is required"),
 	destinationKey: z.string().min(1, "destinationKey is required"),
 	deleteSource: z.boolean().optional().default(false),
+	overwrite: z.boolean().optional().default(false),
 	visibility: visibilitySchema.optional(),
 });
 
@@ -79,10 +86,6 @@ function parseCustomMetadataHeader(raw: string | undefined | null): Record<strin
 	}
 }
 
-function isFolderMarker(key: string): boolean {
-	return key === FOLDER_MARKER_KEY || key.endsWith(`/${FOLDER_MARKER_KEY}`);
-}
-
 function categorizeMime(contentType: string): string {
 	const ct = contentType.toLowerCase();
 	if (ct.startsWith("image/")) return "images";
@@ -119,7 +122,7 @@ objects.get("/", async (ctx) => {
 	const baseUrl = resolveBaseUrl(ctx.req.url, ctx.env);
 
 	const rawPrefix = ctx.req.query("prefix") ?? "";
-	const prefixCheck = normalizePrefix(rawPrefix);
+	const prefixCheck = validatePrefix(rawPrefix);
 	if (!prefixCheck.ok) {
 		return ctx.json({ success: false, error: prefixCheck.error }, 400);
 	}
@@ -161,7 +164,7 @@ objects.get("/", async (ctx) => {
 	});
 
 	let serialized = listed.objects
-		.filter((obj) => !isFolderMarker(obj.key))
+		.filter((obj) => !isFolderMarkerObject(obj))
 		.map((obj) =>
 			serializeR2Object(obj, baseUrl, config.defaultVisibility, config.objectUrlPrefix),
 		);
@@ -226,7 +229,7 @@ objects.post("/", async (ctx) => {
 		candidateKey = safePrefix ? `${safePrefix}/${filename}` : filename;
 	}
 
-	const keyCheck = normalizeObjectKey(candidateKey);
+	const keyCheck = validateObjectKey(candidateKey);
 	if (!keyCheck.ok) {
 		return ctx.json({ success: false, error: keyCheck.error }, 400);
 	}
@@ -261,6 +264,7 @@ objects.post("/", async (ctx) => {
 		...(contentDisposition ? { contentDisposition } : {}),
 	};
 
+	const previous = await getBucket(ctx.env).head(keyCheck.key);
 	const putResult = await getBucket(ctx.env).put(keyCheck.key, file.stream(), {
 		httpMetadata,
 		customMetadata,
@@ -270,7 +274,7 @@ objects.post("/", async (ctx) => {
 		return ctx.json({ success: false, error: "Failed to store object in R2" }, 500);
 	}
 
-	await purgeEdgeCache(baseUrl, keyCheck.key);
+	await purgeEdgeCache(baseUrl, keyCheck.key, previous?.etag);
 
 	return ctx.json(
 		{
@@ -281,7 +285,7 @@ objects.post("/", async (ctx) => {
 	);
 });
 
-// Create a virtual folder marker
+// Create a virtual folder marker (never overwrites existing non-marker files)
 objects.post("/folders", async (ctx) => {
 	let body: unknown;
 	try {
@@ -298,26 +302,46 @@ objects.post("/folders", async (ctx) => {
 		);
 	}
 
-	const normalized = normalizeObjectKey(parsed.data.prefix, { allowTrailingSlash: true });
+	const normalized = validateObjectKey(parsed.data.prefix, { allowTrailingSlash: true });
 	if (!normalized.ok) {
 		return ctx.json({ success: false, error: normalized.error }, 400);
 	}
 
 	const folderPrefix = normalized.key.endsWith("/") ? normalized.key : `${normalized.key}/`;
 	const markerKey = `${folderPrefix}${FOLDER_MARKER_KEY}`;
+	const bucket = getBucket(ctx.env);
 
-	await getBucket(ctx.env).put(markerKey, new Uint8Array(0), {
+	const existing = await bucket.head(markerKey);
+	if (existing) {
+		if (isFolderMarkerObject(existing)) {
+			return ctx.json({ success: true, data: { prefix: folderPrefix } }, 200);
+		}
+		return ctx.json(
+			{
+				success: false,
+				error: `Cannot create folder marker: a non-marker object already exists at '${markerKey}'`,
+			},
+			409,
+		);
+	}
+
+	const putResult = await bucket.put(markerKey, new Uint8Array(0), {
 		httpMetadata: { contentType: "application/x-directory" },
 		customMetadata: {
 			[VISIBILITY_META_KEY]: "private",
 			folderMarker: "true",
 		},
+		onlyIf: { etagDoesNotMatch: "*" },
 	});
+
+	if (!putResult) {
+		return ctx.json({ success: false, error: "Folder marker conflict" }, 409);
+	}
 
 	return ctx.json({ success: true, data: { prefix: folderPrefix } }, 201);
 });
 
-// Copy or move/rename an object
+// Copy or move/rename an object (refuses overwriting existing destination unless overwrite=true)
 objects.post("/copy", async (ctx) => {
 	const config = getConfig(ctx.env);
 	const baseUrl = resolveBaseUrl(ctx.req.url, ctx.env);
@@ -337,37 +361,57 @@ objects.post("/copy", async (ctx) => {
 		);
 	}
 
-	const srcCheck = normalizeObjectKey(parsed.data.sourceKey);
+	const srcCheck = validateObjectKey(parsed.data.sourceKey);
 	if (!srcCheck.ok) {
 		return ctx.json({ success: false, error: `Invalid sourceKey: ${srcCheck.error}` }, 400);
 	}
-	const dstCheck = normalizeObjectKey(parsed.data.destinationKey);
+	const dstCheck = validateObjectKey(parsed.data.destinationKey);
 	if (!dstCheck.ok) {
 		return ctx.json({ success: false, error: `Invalid destinationKey: ${dstCheck.error}` }, 400);
 	}
 
-	const overrides = parsed.data.visibility
-		? { customMetadata: { [VISIBILITY_META_KEY]: parsed.data.visibility } }
-		: undefined;
+	const bucket = getBucket(ctx.env);
+	const prevSrc = await bucket.head(srcCheck.key);
+	const prevDst = await bucket.head(dstCheck.key);
 
-	const copied = await copyR2Object(getBucket(ctx.env), srcCheck.key, dstCheck.key, overrides);
-	if (!copied) {
+	const result = await copyR2Object(bucket, srcCheck.key, dstCheck.key, {
+		...(parsed.data.visibility
+			? { customMetadata: { [VISIBILITY_META_KEY]: parsed.data.visibility } }
+			: {}),
+		onlyIfNotExists: !parsed.data.overwrite,
+	});
+
+	if (result.status === "not_found") {
 		return ctx.json({ success: false, error: "Source object not found" }, 404);
+	}
+	if (result.status === "conflict") {
+		return ctx.json(
+			{
+				success: false,
+				error: `Destination '${dstCheck.key}' already exists. Pass overwrite: true to replace it.`,
+			},
+			409,
+		);
 	}
 
 	if (parsed.data.deleteSource && srcCheck.key !== dstCheck.key) {
-		await getBucket(ctx.env).delete(srcCheck.key);
-		await purgeEdgeCache(baseUrl, srcCheck.key);
+		await bucket.delete(srcCheck.key);
+		await purgeEdgeCache(baseUrl, srcCheck.key, prevSrc?.etag);
 	}
-	await purgeEdgeCache(baseUrl, dstCheck.key);
+	await purgeEdgeCache(baseUrl, dstCheck.key, prevDst?.etag);
 
 	return ctx.json({
 		success: true,
-		data: serializeR2Object(copied, baseUrl, config.defaultVisibility, config.objectUrlPrefix),
+		data: serializeR2Object(
+			result.object,
+			baseUrl,
+			config.defaultVisibility,
+			config.objectUrlPrefix,
+		),
 	});
 });
 
-// Batch delete keys and/or recursive prefixes
+// Batch delete literal keys and/or recursive prefixes
 objects.post("/batch-delete", async (ctx) => {
 	const baseUrl = resolveBaseUrl(ctx.req.url, ctx.env);
 
@@ -393,7 +437,7 @@ objects.post("/batch-delete", async (ctx) => {
 
 	const normalizedKeys: string[] = [];
 	for (const k of keys) {
-		const check = normalizeObjectKey(k);
+		const check = validateObjectKey(k);
 		if (!check.ok) {
 			return ctx.json({ success: false, error: `Invalid key '${k}': ${check.error}` }, 400);
 		}
@@ -402,7 +446,7 @@ objects.post("/batch-delete", async (ctx) => {
 
 	const normalizedPrefixes: string[] = [];
 	for (const p of prefixes) {
-		const check = normalizeObjectKey(p, { allowTrailingSlash: true });
+		const check = validateObjectKey(p, { allowTrailingSlash: true });
 		if (!check.ok) {
 			return ctx.json({ success: false, error: `Invalid prefix '${p}': ${check.error}` }, 400);
 		}
@@ -411,20 +455,17 @@ objects.post("/batch-delete", async (ctx) => {
 
 	const deletedKeys: string[] = [];
 
-	// Delete explicit keys in chunks of 1000
 	for (let i = 0; i < normalizedKeys.length; i += 1000) {
 		const chunk = normalizedKeys.slice(i, i + 1000);
 		await getBucket(ctx.env).delete(chunk);
 		deletedKeys.push(...chunk);
 	}
 
-	// Recursively delete prefixes
 	for (const prefix of normalizedPrefixes) {
 		const removed = await deleteByPrefix(getBucket(ctx.env), prefix);
 		deletedKeys.push(...removed);
 	}
 
-	// Best-effort edge cache purge (bounded to first 50 keys to avoid subrequest limits)
 	await Promise.all(deletedKeys.slice(0, 50).map((key) => purgeEdgeCache(baseUrl, key)));
 
 	return ctx.json({
@@ -456,7 +497,7 @@ objects.post("/sign", async (ctx) => {
 		);
 	}
 
-	const keyCheck = normalizeObjectKey(parsed.data.key);
+	const keyCheck = validateObjectKey(parsed.data.key);
 	if (!keyCheck.ok) {
 		return ctx.json({ success: false, error: keyCheck.error }, 400);
 	}
@@ -481,7 +522,7 @@ objects.post("/sign", async (ctx) => {
 		);
 	}
 
-	const url = new URL(`${baseUrl}${config.objectUrlPrefix}/${encodeKeyPath(keyCheck.key)}`);
+	const url = new URL(`${baseUrl}${buildObjectUrlPath(keyCheck.key, config.objectUrlPrefix)}`);
 	url.searchParams.set("expires", String(expires));
 	if (parsed.data.download) {
 		url.searchParams.set("download", "1");
@@ -508,7 +549,7 @@ objects.get("/meta/*", async (ctx) => {
 	const baseUrl = resolveBaseUrl(ctx.req.url, ctx.env);
 
 	const rawKey = extractPathRemainder(ctx.req.url, "/objects/meta/");
-	const keyCheck = normalizeObjectKey(rawKey);
+	const keyCheck = decodeAndValidateObjectKey(rawKey);
 	if (!keyCheck.ok) {
 		return ctx.json({ success: false, error: keyCheck.error }, 400);
 	}
@@ -530,7 +571,7 @@ objects.patch("/meta/*", async (ctx) => {
 	const baseUrl = resolveBaseUrl(ctx.req.url, ctx.env);
 
 	const rawKey = extractPathRemainder(ctx.req.url, "/objects/meta/");
-	const keyCheck = normalizeObjectKey(rawKey);
+	const keyCheck = decodeAndValidateObjectKey(rawKey);
 	if (!keyCheck.ok) {
 		return ctx.json({ success: false, error: keyCheck.error }, 400);
 	}
@@ -592,15 +633,20 @@ objects.patch("/meta/*", async (ctx) => {
 		replaceCustomMetadata: true,
 	});
 
-	if (!updated) {
+	if (updated.status !== "ok") {
 		return ctx.json({ success: false, error: "Object not found" }, 404);
 	}
 
-	await purgeEdgeCache(baseUrl, keyCheck.key);
+	await purgeEdgeCache(baseUrl, keyCheck.key, existing.etag);
 
 	return ctx.json({
 		success: true,
-		data: serializeR2Object(updated, baseUrl, config.defaultVisibility, config.objectUrlPrefix),
+		data: serializeR2Object(
+			updated.object,
+			baseUrl,
+			config.defaultVisibility,
+			config.objectUrlPrefix,
+		),
 	});
 });
 
@@ -610,7 +656,7 @@ objects.put("/*", async (ctx) => {
 	const baseUrl = resolveBaseUrl(ctx.req.url, ctx.env);
 
 	const rawKey = extractPathRemainder(ctx.req.url, "/objects/");
-	const keyCheck = normalizeObjectKey(rawKey);
+	const keyCheck = decodeAndValidateObjectKey(rawKey);
 	if (!keyCheck.ok) {
 		return ctx.json({ success: false, error: keyCheck.error }, 400);
 	}
@@ -675,6 +721,7 @@ objects.put("/*", async (ctx) => {
 		);
 	}
 
+	const previous = await getBucket(ctx.env).head(keyCheck.key);
 	const putResult = await getBucket(ctx.env).put(keyCheck.key, bodyBuffer, {
 		httpMetadata,
 		customMetadata,
@@ -684,7 +731,7 @@ objects.put("/*", async (ctx) => {
 		return ctx.json({ success: false, error: "Failed to store object in R2" }, 500);
 	}
 
-	await purgeEdgeCache(baseUrl, keyCheck.key);
+	await purgeEdgeCache(baseUrl, keyCheck.key, previous?.etag);
 
 	return ctx.json(
 		{
@@ -700,7 +747,7 @@ objects.delete("/*", async (ctx) => {
 	const baseUrl = resolveBaseUrl(ctx.req.url, ctx.env);
 
 	const rawKey = extractPathRemainder(ctx.req.url, "/objects/");
-	const keyCheck = normalizeObjectKey(rawKey);
+	const keyCheck = decodeAndValidateObjectKey(rawKey);
 	if (!keyCheck.ok) {
 		return ctx.json({ success: false, error: keyCheck.error }, 400);
 	}
@@ -711,7 +758,7 @@ objects.delete("/*", async (ctx) => {
 	}
 
 	await getBucket(ctx.env).delete(keyCheck.key);
-	await purgeEdgeCache(baseUrl, keyCheck.key);
+	await purgeEdgeCache(baseUrl, keyCheck.key, existing.etag);
 
 	return ctx.json({
 		success: true,
@@ -742,7 +789,7 @@ stats.get("/", async (ctx) => {
 		});
 
 		for (const obj of listed.objects) {
-			if (isFolderMarker(obj.key)) continue;
+			if (isFolderMarkerObject(obj)) continue;
 
 			totalObjects++;
 			totalBytes += obj.size;

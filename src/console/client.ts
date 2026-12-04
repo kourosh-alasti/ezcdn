@@ -44,6 +44,25 @@ export const CONSOLE_SCRIPT = `
 		return key.split("/").map(encodeURIComponent).join("/");
 	}
 
+	function encodeBase64Url(str) {
+		const bytes = new TextEncoder().encode(str);
+		let bin = "";
+		for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+		return btoa(bin).replace(/\\+/g, "-").replace(/\\//g, "_").replace(/=+$/, "");
+	}
+
+	/**
+	 * Builds a same-origin URL for authenticated console requests (thumbnails, previews, downloads)
+	 * so host-only console session cookies work even when PUBLIC_BASE_URL points to another origin.
+	 */
+	function sameOriginUrl(key) {
+		const prefix = state.config.objectUrlPrefix || "";
+		if (prefix === "/o" && key.includes("%")) {
+			return location.origin + "/o/_b64/" + encodeBase64Url(key);
+		}
+		return location.origin + prefix + "/" + encodeKey(key);
+	}
+
 	function formatBytes(bytes) {
 		if (bytes === 0) return "0 B";
 		const units = ["B", "KB", "MB", "GB", "TB"];
@@ -102,7 +121,9 @@ export const CONSOLE_SCRIPT = `
 		});
 		const json = await res.json().catch(() => ({ success: false, error: "Unexpected response" }));
 		if (!res.ok || json.success === false) {
-			throw new Error(json.error || "Request failed (" + res.status + ")");
+			const err = new Error(json.error || "Request failed (" + res.status + ")");
+			err.status = res.status;
+			throw err;
 		}
 		return json.data;
 	}
@@ -309,8 +330,9 @@ export const CONSOLE_SCRIPT = `
 			const checked = state.selected.has(obj.key) ? " checked" : "";
 			const displayName = state.prefix && obj.key.startsWith(state.prefix) ? obj.key.slice(state.prefix.length) : obj.key;
 			const isImage = (obj.contentType || "").startsWith("image/");
+			const localUrl = sameOriginUrl(obj.key);
 			const thumb = isImage
-				? '<img class="obj-thumb" src="' + esc(obj.url) + '" loading="lazy" alt="" />'
+				? '<img class="obj-thumb" src="' + esc(localUrl) + '" loading="lazy" alt="" />'
 				: '<div class="obj-icon mono">' + fileIcon(obj.contentType) + "</div>";
 			const visBadge =
 				obj.visibility === "public"
@@ -353,8 +375,9 @@ export const CONSOLE_SCRIPT = `
 		for (const obj of state.objects) {
 			const displayName = state.prefix && obj.key.startsWith(state.prefix) ? obj.key.slice(state.prefix.length) : obj.key;
 			const isImage = (obj.contentType || "").startsWith("image/");
+			const localUrl = sameOriginUrl(obj.key);
 			const preview = isImage
-				? '<img src="' + esc(obj.url) + '" loading="lazy" alt="" />'
+				? '<img src="' + esc(localUrl) + '" loading="lazy" alt="" />'
 				: '<span class="big-icon mono">' + fileIcon(obj.contentType) + "</span>";
 			const visBadge =
 				obj.visibility === "public"
@@ -389,14 +412,15 @@ export const CONSOLE_SCRIPT = `
 	}
 
 	async function renderInspector(obj) {
+		const localUrl = sameOriginUrl(obj.key);
 		$("drawer-key").textContent = obj.key;
 		$("drawer-vis-badge").innerHTML =
 			obj.visibility === "public"
 				? '<span class="badge badge-public"><span class="badge-dot"></span>Public</span>'
 				: '<span class="badge badge-private"><span class="badge-dot"></span>Private</span>';
 		$("drawer-direct-url").value = obj.url;
-		$("drawer-open-link").href = obj.url;
-		$("drawer-download-link").href = obj.url + "?download=1";
+		$("drawer-open-link").href = localUrl;
+		$("drawer-download-link").href = localUrl + "?download=1";
 		$("drawer-toggle-vis-btn").textContent = obj.visibility === "public" ? "Switch to Private" : "Switch to Public";
 		$("drawer-signed-output").classList.add("hidden");
 		$("drawer-move-dest").value = obj.key;
@@ -414,22 +438,22 @@ export const CONSOLE_SCRIPT = `
 		$("detail-etag").textContent = obj.httpEtag || obj.etag;
 		$("detail-uploaded").textContent = formatDate(obj.uploaded);
 
-		// Preview
+		// Preview (uses same-origin URL so console session cookies authenticate private objects)
 		const stage = $("drawer-preview");
 		const ct = (obj.contentType || "").toLowerCase();
 		if (ct.startsWith("image/")) {
-			stage.innerHTML = '<img src="' + esc(obj.url) + '" alt="' + esc(obj.key) + '" />';
+			stage.innerHTML = '<img src="' + esc(localUrl) + '" alt="' + esc(obj.key) + '" />';
 		} else if (ct.startsWith("video/")) {
-			stage.innerHTML = '<video controls src="' + esc(obj.url) + '"></video>';
+			stage.innerHTML = '<video controls src="' + esc(localUrl) + '"></video>';
 		} else if (ct.startsWith("audio/")) {
-			stage.innerHTML = '<audio controls src="' + esc(obj.url) + '" style="width:90%"></audio>';
+			stage.innerHTML = '<audio controls src="' + esc(localUrl) + '" style="width:90%"></audio>';
 		} else if (
 			(ct.startsWith("text/") || ct.includes("json") || ct.includes("javascript") || ct.includes("xml") || ct.includes("yaml")) &&
 			obj.size <= 262144
 		) {
 			stage.innerHTML = '<pre class="preview-code">Loading preview...</pre>';
 			try {
-				const res = await fetch(obj.url, { credentials: "same-origin" });
+				const res = await fetch(localUrl, { credentials: "same-origin" });
 				const txt = await res.text();
 				const pre = document.createElement("pre");
 				pre.className = "preview-code";
@@ -617,12 +641,24 @@ export const CONSOLE_SCRIPT = `
 			applyTheme(next);
 		});
 
+		// Mobile sidebar drawer
+		const closeMobileSidebar = () => {
+			$("sidebar")?.classList.remove("open");
+			$("sidebar-backdrop")?.classList.remove("open");
+		};
+		$("mobile-menu-btn")?.addEventListener("click", () => {
+			$("sidebar")?.classList.toggle("open");
+			$("sidebar-backdrop")?.classList.toggle("open");
+		});
+		$("sidebar-backdrop")?.addEventListener("click", closeMobileSidebar);
+
 		// Visibility nav filters
 		document.querySelectorAll("[data-vis-filter]").forEach((btn) => {
 			btn.addEventListener("click", () => {
 				state.visibilityFilter = btn.getAttribute("data-vis-filter") || "all";
 				document.querySelectorAll("[data-vis-filter]").forEach((b) => b.classList.remove("active"));
 				btn.classList.add("active");
+				closeMobileSidebar();
 				loadObjects();
 			});
 		});
@@ -720,7 +756,7 @@ export const CONSOLE_SCRIPT = `
 				if (action === "copy-url" && obj) {
 					copyText(obj.url, "Copied asset URL");
 				} else if (action === "download" && obj) {
-					window.open(obj.url + "?download=1", "_blank", "noopener");
+					window.open(sameOriginUrl(obj.key) + "?download=1", "_blank", "noopener");
 				} else if (action === "delete" && key) {
 					if (!confirm("Delete '" + key + "'?")) return;
 					try {
@@ -844,7 +880,7 @@ export const CONSOLE_SCRIPT = `
 			copyText($("drawer-signed-url").value, "Copied signed URL");
 		});
 
-		const runCopyOrMove = async (deleteSource) => {
+		const runCopyOrMove = async (deleteSource, overwrite = false) => {
 			if (!state.activeObject) return;
 			const destinationKey = $("drawer-move-dest").value.trim();
 			if (!destinationKey || destinationKey === state.activeObject.key) {
@@ -859,6 +895,7 @@ export const CONSOLE_SCRIPT = `
 						sourceKey: state.activeObject.key,
 						destinationKey,
 						deleteSource,
+						overwrite,
 					}),
 				});
 				toast((deleteSource ? "Moved" : "Copied") + " to " + res.key, "success");
@@ -866,6 +903,12 @@ export const CONSOLE_SCRIPT = `
 				renderInspector(res);
 				await Promise.all([loadObjects(), loadStats()]);
 			} catch (err) {
+				if (err.status === 409 && !overwrite) {
+					if (confirm("Destination '" + destinationKey + "' already exists. Overwrite it?")) {
+						await runCopyOrMove(deleteSource, true);
+					}
+					return;
+				}
 				toast(err.message, "error");
 			}
 		};

@@ -1,10 +1,10 @@
 import type { Visibility } from "../ctx";
 import { parseVisibility } from "../ctx";
-import { encodeKeyPath } from "./keys";
+import { buildObjectUrlPath, encodeKeyPath, FOLDER_MARKER_BASENAME } from "./keys";
 import { inferContentType } from "./mime";
 
 export const VISIBILITY_META_KEY = "visibility";
-export const FOLDER_MARKER_KEY = ".ezcdn_folder";
+export const FOLDER_MARKER_KEY = FOLDER_MARKER_BASENAME;
 
 export type SerializedObject = {
 	key: string;
@@ -18,6 +18,12 @@ export type SerializedObject = {
 	customMetadata: Record<string, string>;
 	url: string;
 };
+
+export function isFolderMarkerObject(object: Pick<R2Object, "key" | "customMetadata">): boolean {
+	const isMarkerPath =
+		object.key === FOLDER_MARKER_KEY || object.key.endsWith(`/${FOLDER_MARKER_KEY}`);
+	return isMarkerPath && object.customMetadata?.folderMarker === "true";
+}
 
 export function getObjectVisibility(
 	object: Pick<R2Object, "customMetadata">,
@@ -35,7 +41,7 @@ export function serializeR2Object(
 	const visibility = getObjectVisibility(object, defaultVisibility);
 	const customMetadata: Record<string, string> = { ...(object.customMetadata ?? {}) };
 	const contentType = inferContentType(object.key, object.httpMetadata?.contentType);
-	const url = `${baseUrl}${objectUrlPrefix}/${encodeKeyPath(object.key)}`;
+	const url = `${baseUrl}${buildObjectUrlPath(object.key, objectUrlPrefix)}`;
 
 	return {
 		key: object.key,
@@ -52,26 +58,35 @@ export function serializeR2Object(
 }
 
 /**
- * Removes any Cloudflare edge cache entry for the given object key.
- * Purges both root (`/<key>`) and EveryApp (`/o/<key>`) paths.
+ * Best-effort local PoP edge cache purge for an object's URLs.
+ * Note: served responses also key `caches.default` by object ETag after verifying live `head()`
+ * visibility, so revocation & overwrites take effect immediately across all PoPs.
  */
-export async function purgeEdgeCache(baseUrl: string, key: string): Promise<void> {
+export async function purgeEdgeCache(baseUrl: string, key: string, etag?: string): Promise<void> {
 	try {
 		const cacheStorage = caches as unknown as { default?: Cache };
 		const cache = cacheStorage?.default;
 		if (!cache) return;
-		const encoded = encodeKeyPath(key);
+		const rootPath = `/${encodeKeyPath(key)}`;
+		const prefixedPath = buildObjectUrlPath(key, "/o");
+		const v = etag ? `?v=${encodeURIComponent(etag)}` : "";
+		const vDl = etag ? `?download=1&v=${encodeURIComponent(etag)}` : "?download=1";
 		const urls = [
-			`${baseUrl}/${encoded}`,
-			`${baseUrl}/${encoded}?download=1`,
-			`${baseUrl}/o/${encoded}`,
-			`${baseUrl}/o/${encoded}?download=1`,
+			`${baseUrl}${rootPath}${v}`,
+			`${baseUrl}${rootPath}${vDl}`,
+			`${baseUrl}${prefixedPath}${v}`,
+			`${baseUrl}${prefixedPath}${vDl}`,
 		];
 		await Promise.all(urls.map((u) => cache.delete(new Request(u, { method: "GET" }))));
 	} catch {
 		// Edge cache purge is best-effort
 	}
 }
+
+export type CopyObjectResult =
+	| { status: "ok"; object: R2Object }
+	| { status: "not_found" }
+	| { status: "conflict" };
 
 export async function copyR2Object(
 	bucket: R2Bucket,
@@ -82,10 +97,19 @@ export async function copyR2Object(
 		customMetadata?: Record<string, string>;
 		replaceHttpMetadata?: boolean;
 		replaceCustomMetadata?: boolean;
+		onlyIfNotExists?: boolean;
 	},
-): Promise<R2Object | null> {
+): Promise<CopyObjectResult> {
 	const source = await bucket.get(sourceKey);
-	if (!source) return null;
+	if (!source) return { status: "not_found" };
+
+	if (overrides?.onlyIfNotExists && sourceKey !== destinationKey) {
+		const existingDest = await bucket.head(destinationKey);
+		if (existingDest) {
+			await source.body.cancel().catch(() => {});
+			return { status: "conflict" };
+		}
+	}
 
 	const httpMetadata: R2HTTPMetadata = overrides?.replaceHttpMetadata
 		? { ...(overrides.httpMetadata ?? {}) }
@@ -104,8 +128,14 @@ export async function copyR2Object(
 	const putResult = await bucket.put(destinationKey, source.body, {
 		httpMetadata,
 		customMetadata,
+		...(overrides?.onlyIfNotExists ? { onlyIf: { etagDoesNotMatch: "*" } } : {}),
 	});
-	return putResult;
+
+	if (!putResult) {
+		return { status: "conflict" };
+	}
+
+	return { status: "ok", object: putResult };
 }
 
 export async function deleteByPrefix(bucket: R2Bucket, prefix: string): Promise<string[]> {
