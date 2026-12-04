@@ -2,7 +2,8 @@ import { Hono } from "hono";
 import { CONSOLE_SCRIPT } from "../console/client";
 import { CONSOLE_STYLES } from "../console/styles";
 import type { HonoContext } from "../ctx";
-import { getConfig } from "../ctx";
+import { getCloudflareAccessAudience, getConfig } from "../ctx";
+import { requireAuth } from "../middleware/auth";
 
 function renderConsoleHtml(bucketLabel: string): string {
 	const safeLabel = bucketLabel
@@ -293,6 +294,9 @@ export function renderConsoleResponse(bucketLabel: string): Response {
 }
 
 const consoleApp = new Hono<HonoContext>();
+consoleApp.use("*", (ctx, next) =>
+	getCloudflareAccessAudience(ctx.env) ? requireAuth(ctx, next) : next(),
+);
 
 consoleApp.get("/", (ctx) => {
 	const config = getConfig(ctx.env);

@@ -59,6 +59,9 @@ export const CONSOLE_SCRIPT = `
 	 * so host-only console session cookies work even when PUBLIC_BASE_URL points to another origin.
 	 */
 	function sameOriginUrl(key) {
+		if (state.mode === "cloudflare-access") {
+			return location.origin + "/api/v1/content/_b64/" + encodeBase64Url(key);
+		}
 		const prefix = state.config.objectUrlPrefix || "";
 		if (prefix === "/o" && key.includes("%")) {
 			return location.origin + "/o/_b64/" + encodeBase64Url(key);
@@ -140,6 +143,10 @@ export const CONSOLE_SCRIPT = `
 
 	// ---- Session & Bootstrap ----
 	async function init() {
+		const loginToken = new URLSearchParams(location.hash.slice(1)).get("login");
+		if (loginToken !== null) {
+			history.replaceState(null, "", location.pathname + location.search);
+		}
 		applyTheme(localStorage.getItem("ezcdn-theme") || "dark");
 		bindStaticEvents();
 
@@ -151,6 +158,10 @@ export const CONSOLE_SCRIPT = `
 			state.configured = data.configured;
 			state.config = data.config;
 			updateBrandLabels();
+			if (loginToken && state.mode === "standalone" && !state.authenticated) {
+				await signIn({ loginToken });
+				return;
+			}
 			if (state.authenticated) {
 				showApp();
 				await Promise.all([loadStats(), loadObjects()]);
@@ -160,6 +171,18 @@ export const CONSOLE_SCRIPT = `
 		} catch (err) {
 			showLogin(err.message);
 		}
+	}
+
+	async function signIn(credentials) {
+		await api("/api/v1/auth/login", {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify(credentials),
+		});
+		$("login-api-key").value = "";
+		state.authenticated = true;
+		showApp();
+		await Promise.all([loadStats(), loadObjects()]);
 	}
 
 	function updateBrandLabels() {
@@ -644,15 +667,7 @@ export const CONSOLE_SCRIPT = `
 			btn.disabled = true;
 			$("login-error").classList.add("hidden");
 			try {
-				await api("/api/v1/auth/login", {
-					method: "POST",
-					headers: { "Content-Type": "application/json" },
-					body: JSON.stringify({ apiKey }),
-				});
-				$("login-api-key").value = "";
-				state.authenticated = true;
-				showApp();
-				await Promise.all([loadStats(), loadObjects()]);
+				await signIn({ apiKey });
 			} catch (err) {
 				$("login-error").textContent = err.message;
 				$("login-error").classList.remove("hidden");
@@ -663,6 +678,10 @@ export const CONSOLE_SCRIPT = `
 
 		// Logout & Theme
 		$("logout-btn").addEventListener("click", async () => {
+			if (state.mode === "cloudflare-access") {
+				location.assign("/cdn-cgi/access/logout");
+				return;
+			}
 			await fetch("/api/v1/auth/logout", { method: "POST", credentials: "same-origin" });
 			state.authenticated = false;
 			closeInspector();
