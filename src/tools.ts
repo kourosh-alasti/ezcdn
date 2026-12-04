@@ -3,29 +3,26 @@ import { z } from "zod";
 import type { Bindings } from "./ctx";
 import { getBucket, getConfig, resolveBaseUrl } from "./ctx";
 import { createSignedToken } from "./lib/crypto";
-import { encodeKeyPath, normalizeObjectKey, normalizePrefix } from "./lib/keys";
+import { buildObjectUrlPath, validateObjectKey, validatePrefix } from "./lib/keys";
 import { inferContentType } from "./lib/mime";
 import {
 	copyR2Object,
-	FOLDER_MARKER_KEY,
 	getObjectVisibility,
+	isFolderMarkerObject,
 	purgeEdgeCache,
 	serializeR2Object,
 	VISIBILITY_META_KEY,
 } from "./lib/r2";
 
 const MAX_TOOL_TEXT_BYTES = 256 * 1024; // 256 KiB
-
-function isFolderMarker(key: string): boolean {
-	return key === FOLDER_MARKER_KEY || key.endsWith(`/${FOLDER_MARKER_KEY}`);
-}
+const textEncoder = new TextEncoder();
 
 function asBindings(raw: unknown): Bindings {
 	return raw as Bindings;
 }
 
-function requireValidKey(rawKey: string): string {
-	const check = normalizeObjectKey(rawKey);
+function requireValidKey(literalKey: string): string {
+	const check = validateObjectKey(literalKey);
 	if (!check.ok) {
 		throw new ToolError(check.error);
 	}
@@ -41,7 +38,7 @@ export const tools = defineTools(
 			risk: "read",
 			input: z
 				.object({
-					prefix: z.string().optional().describe("Folder prefix, e.g. 'images/'"),
+					prefix: z.string().optional().describe("Literal folder prefix, e.g. 'images/'"),
 					delimiter: z
 						.string()
 						.optional()
@@ -60,7 +57,7 @@ export const tools = defineTools(
 				const config = getConfig(env);
 				const baseUrl = resolveBaseUrl(context.request.url, env);
 
-				const prefixCheck = normalizePrefix(input.prefix);
+				const prefixCheck = validatePrefix(input.prefix);
 				if (!prefixCheck.ok) {
 					throw new ToolError(prefixCheck.error);
 				}
@@ -83,7 +80,7 @@ export const tools = defineTools(
 				});
 
 				let objects = listed.objects
-					.filter((obj) => !isFolderMarker(obj.key))
+					.filter((obj) => !isFolderMarkerObject(obj))
 					.map((obj) =>
 						serializeR2Object(obj, baseUrl, config.defaultVisibility, config.objectUrlPrefix),
 					);
@@ -113,7 +110,7 @@ export const tools = defineTools(
 			risk: "read",
 			input: z
 				.object({
-					key: z.string().min(1).describe("Object key, e.g. 'images/logo.png'"),
+					key: z.string().min(1).describe("Literal object key, e.g. 'images/logo.png'"),
 				})
 				.strict(),
 			handler: async (input, context) => {
@@ -123,7 +120,7 @@ export const tools = defineTools(
 				const key = requireValidKey(input.key);
 
 				const head = await getBucket(env).head(key);
-				if (!head) {
+				if (!head || isFolderMarkerObject(head)) {
 					throw new ToolError(`Object '${key}' not found`);
 				}
 				return serializeR2Object(head, baseUrl, config.defaultVisibility, config.objectUrlPrefix);
@@ -154,7 +151,7 @@ export const tools = defineTools(
 						include: ["customMetadata"],
 					});
 					for (const obj of listed.objects) {
-						if (isFolderMarker(obj.key)) continue;
+						if (isFolderMarkerObject(obj)) continue;
 						totalObjects++;
 						totalBytes += obj.size;
 						if (getObjectVisibility(obj, config.defaultVisibility) === "public") {
@@ -189,7 +186,7 @@ export const tools = defineTools(
 			risk: "read",
 			input: z
 				.object({
-					key: z.string().min(1).describe("Object key to read"),
+					key: z.string().min(1).describe("Literal object key to read"),
 				})
 				.strict(),
 			handler: async (input, context) => {
@@ -197,7 +194,7 @@ export const tools = defineTools(
 				const key = requireValidKey(input.key);
 
 				const head = await getBucket(env).head(key);
-				if (!head) {
+				if (!head || isFolderMarkerObject(head)) {
 					throw new ToolError(`Object '${key}' not found`);
 				}
 				if (head.size > MAX_TOOL_TEXT_BYTES) {
@@ -224,9 +221,13 @@ export const tools = defineTools(
 			description:
 				"Create or overwrite a UTF-8 text object (JSON, Markdown, SVG, HTML, CSS, plain text) in R2 with public or private visibility.",
 			risk: "write",
+			destructive: true,
 			input: z
 				.object({
-					key: z.string().min(1).describe("Destination object key, e.g. 'data/config.json'"),
+					key: z
+						.string()
+						.min(1)
+						.describe("Literal destination object key, e.g. 'data/config.json'"),
 					content: z.string().describe("UTF-8 text contents"),
 					visibility: z
 						.enum(["public", "private"])
@@ -246,6 +247,13 @@ export const tools = defineTools(
 				const baseUrl = resolveBaseUrl(context.request.url, env);
 				const key = requireValidKey(input.key);
 
+				const body = textEncoder.encode(input.content);
+				if (body.byteLength > config.maxUploadSize) {
+					throw new ToolError(
+						`Payload exceeds maximum upload size of ${config.maxUploadSize} bytes`,
+					);
+				}
+
 				const visibility = input.visibility ?? config.defaultVisibility;
 				const customMetadata: Record<string, string> = {
 					...(input.customMetadata ?? {}),
@@ -257,7 +265,9 @@ export const tools = defineTools(
 					...(input.cacheControl ? { cacheControl: input.cacheControl } : {}),
 				};
 
-				const putResult = await getBucket(env).put(key, input.content, {
+				const bucket = getBucket(env);
+				const previous = await bucket.head(key);
+				const putResult = await bucket.put(key, body, {
 					httpMetadata,
 					customMetadata,
 				});
@@ -265,7 +275,7 @@ export const tools = defineTools(
 					throw new ToolError("Failed to store object in R2");
 				}
 
-				await purgeEdgeCache(baseUrl, key);
+				await purgeEdgeCache(baseUrl, key, previous?.etag);
 				return serializeR2Object(
 					putResult,
 					baseUrl,
@@ -283,7 +293,7 @@ export const tools = defineTools(
 			idempotent: true,
 			input: z
 				.object({
-					key: z.string().min(1).describe("Object key to update"),
+					key: z.string().min(1).describe("Literal object key to update"),
 					visibility: z.enum(["public", "private"]).optional(),
 					contentType: z.string().optional(),
 					cacheControl: z.string().optional(),
@@ -297,8 +307,9 @@ export const tools = defineTools(
 				const baseUrl = resolveBaseUrl(context.request.url, env);
 				const key = requireValidKey(input.key);
 
-				const existing = await getBucket(env).head(key);
-				if (!existing) {
+				const bucket = getBucket(env);
+				const existing = await bucket.head(key);
+				if (!existing || isFolderMarkerObject(existing)) {
 					throw new ToolError(`Object '${key}' not found`);
 				}
 
@@ -322,19 +333,19 @@ export const tools = defineTools(
 						: {}),
 				};
 
-				const updated = await copyR2Object(getBucket(env), key, key, {
+				const updated = await copyR2Object(bucket, key, key, {
 					httpMetadata: nextHttpMetadata,
 					customMetadata: nextCustomMetadata,
 					replaceHttpMetadata: true,
 					replaceCustomMetadata: true,
 				});
-				if (!updated) {
+				if (updated.status !== "ok") {
 					throw new ToolError(`Object '${key}' not found`);
 				}
 
-				await purgeEdgeCache(baseUrl, key);
+				await purgeEdgeCache(baseUrl, key, existing.etag);
 				return serializeR2Object(
-					updated,
+					updated.object,
 					baseUrl,
 					config.defaultVisibility,
 					config.objectUrlPrefix,
@@ -349,7 +360,7 @@ export const tools = defineTools(
 			risk: "read",
 			input: z
 				.object({
-					key: z.string().min(1).describe("Object key to sign"),
+					key: z.string().min(1).describe("Literal object key to sign"),
 					expiresIn: z
 						.number()
 						.int()
@@ -368,7 +379,7 @@ export const tools = defineTools(
 				const key = requireValidKey(input.key);
 
 				const head = await getBucket(env).head(key);
-				if (!head) {
+				if (!head || isFolderMarkerObject(head)) {
 					throw new ToolError(`Object '${key}' not found`);
 				}
 
@@ -384,7 +395,7 @@ export const tools = defineTools(
 					throw new ToolError("Signing secret is not configured");
 				}
 
-				const url = new URL(`${baseUrl}${config.objectUrlPrefix}/${encodeKeyPath(key)}`);
+				const url = new URL(`${baseUrl}${buildObjectUrlPath(key, config.objectUrlPrefix)}`);
 				url.searchParams.set("expires", String(expires));
 				if (input.download) url.searchParams.set("download", "1");
 				if (input.filename) url.searchParams.set("filename", input.filename);
@@ -402,16 +413,21 @@ export const tools = defineTools(
 		copy_object: {
 			title: "Copy or move object",
 			description:
-				"Copy an object to a new key, optionally deleting the source key (rename/move) or changing visibility.",
+				"Copy an object to a new key, optionally deleting the source key (rename/move) or replacing an existing destination when overwrite is true.",
 			risk: "write",
+			destructive: true,
 			input: z
 				.object({
-					sourceKey: z.string().min(1).describe("Existing source key"),
-					destinationKey: z.string().min(1).describe("Destination key"),
+					sourceKey: z.string().min(1).describe("Existing literal source key"),
+					destinationKey: z.string().min(1).describe("Literal destination key"),
 					deleteSource: z
 						.boolean()
 						.optional()
 						.describe("Set true to move/rename (deletes sourceKey after copy)"),
+					overwrite: z
+						.boolean()
+						.optional()
+						.describe("Set true to replace an existing object at destinationKey (default false)"),
 					visibility: z.enum(["public", "private"]).optional(),
 				})
 				.strict(),
@@ -422,22 +438,38 @@ export const tools = defineTools(
 				const sourceKey = requireValidKey(input.sourceKey);
 				const destinationKey = requireValidKey(input.destinationKey);
 
-				const overrides = input.visibility
-					? { customMetadata: { [VISIBILITY_META_KEY]: input.visibility } }
-					: undefined;
+				const bucket = getBucket(env);
+				const prevSrc = await bucket.head(sourceKey);
+				const prevDst = await bucket.head(destinationKey);
 
-				const copied = await copyR2Object(getBucket(env), sourceKey, destinationKey, overrides);
-				if (!copied) {
+				const result = await copyR2Object(bucket, sourceKey, destinationKey, {
+					...(input.visibility
+						? { customMetadata: { [VISIBILITY_META_KEY]: input.visibility } }
+						: {}),
+					onlyIfNotExists: !input.overwrite,
+				});
+
+				if (result.status === "not_found") {
 					throw new ToolError(`Source object '${sourceKey}' not found`);
+				}
+				if (result.status === "conflict") {
+					throw new ToolError(
+						`Destination '${destinationKey}' already exists. Pass overwrite: true to replace it.`,
+					);
 				}
 
 				if (input.deleteSource && sourceKey !== destinationKey) {
-					await getBucket(env).delete(sourceKey);
-					await purgeEdgeCache(baseUrl, sourceKey);
+					await bucket.delete(sourceKey);
+					await purgeEdgeCache(baseUrl, sourceKey, prevSrc?.etag);
 				}
-				await purgeEdgeCache(baseUrl, destinationKey);
+				await purgeEdgeCache(baseUrl, destinationKey, prevDst?.etag);
 
-				return serializeR2Object(copied, baseUrl, config.defaultVisibility, config.objectUrlPrefix);
+				return serializeR2Object(
+					result.object,
+					baseUrl,
+					config.defaultVisibility,
+					config.objectUrlPrefix,
+				);
 			},
 		},
 
@@ -448,7 +480,7 @@ export const tools = defineTools(
 			destructive: true,
 			input: z
 				.object({
-					key: z.string().min(1).describe("Object key to permanently delete"),
+					key: z.string().min(1).describe("Literal object key to permanently delete"),
 				})
 				.strict(),
 			handler: async (input, context) => {
@@ -456,13 +488,14 @@ export const tools = defineTools(
 				const baseUrl = resolveBaseUrl(context.request.url, env);
 				const key = requireValidKey(input.key);
 
-				const head = await getBucket(env).head(key);
-				if (!head) {
+				const bucket = getBucket(env);
+				const head = await bucket.head(key);
+				if (!head || isFolderMarkerObject(head)) {
 					throw new ToolError(`Object '${key}' not found`);
 				}
 
-				await getBucket(env).delete(key);
-				await purgeEdgeCache(baseUrl, key);
+				await bucket.delete(key);
+				await purgeEdgeCache(baseUrl, key, head.etag);
 				return { deleted: true, key };
 			},
 		},
