@@ -1,0 +1,107 @@
+name: Release
+
+# Builds ezcdn with `everyapp release` and publishes everyapp-release.tar.gz on a
+# GitHub Release so any EveryApp Gateway can install or update it via:
+#   everyapp install https://github.com/<owner>/<repo>
+# or from the Gateway's browser installer (Admin -> Apps -> Install app).
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: everyapp release
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "^22.18.0"
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Run checks and tests
+        run: |
+          pnpm lint
+          pnpm typecheck
+          pnpm test
+
+      - name: Pack EveryApp release
+        run: pnpm exec everyapp release --json --out everyapp-release.tar.gz | tee release.ndjson
+
+      - name: Read release metadata
+        id: release
+        run: |
+          done=$(jq -c 'select(.type == "done")' release.ndjson | tail -n 1)
+          test -n "$done"
+          echo "version=$(jq -r '.data.version' <<<"$done")" >> "$GITHUB_OUTPUT"
+          echo "sha256=$(jq -r '.data.sha256' <<<"$done")" >> "$GITHUB_OUTPUT"
+
+      - name: Upload release tarball artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: everyapp-release
+          path: everyapp-release.tar.gz
+          if-no-files-found: error
+
+      - name: Choose release tag
+        if: github.event_name != 'pull_request'
+        id: tag
+        run: |
+          version="${{ steps.release.outputs.version }}"
+          stamp="$(date -u +%Y%m%d)-${GITHUB_SHA::7}"
+          if [ "${{ github.ref_type }}" = tag ]; then
+            tag="${{ github.ref_name }}"
+          elif [ "${{ github.event_name }}" = workflow_dispatch ]; then
+            tag="v$version-$stamp"
+          elif git rev-parse -q --verify "refs/tags/v$version" >/dev/null; then
+            tag="v$version-$stamp"
+          else
+            tag="v$version"
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Publish GitHub release
+        if: >-
+          github.event_name == 'workflow_dispatch'
+          || github.ref_type == 'tag'
+          || (github.event_name == 'push' && github.ref_name == github.event.repository.default_branch)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.tag.outputs.tag }}
+          DRAFT: ${{ github.event_name == 'workflow_dispatch' && '--draft' || '' }}
+          SHA256: ${{ steps.release.outputs.sha256 }}
+        run: |
+          {
+            echo "Built from ${GITHUB_SHA} by the Release workflow."
+            echo
+            echo "Install or update on your EveryApp Gateway:"
+            echo
+            echo '```sh'
+            echo "everyapp install https://github.com/${GITHUB_REPOSITORY}"
+            echo '```'
+            echo
+            echo "everyapp-release.tar.gz SHA-256: \`${SHA256}\`"
+          } > notes.md
+          gh release create "$TAG" everyapp-release.tar.gz --title "$TAG" --notes-file notes.md --target "$GITHUB_SHA" $DRAFT
