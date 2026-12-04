@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { getConfig } from "../src/ctx";
 import {
 	buildObjectUrlPath,
 	decodeAndValidateObjectKey,
@@ -9,6 +10,15 @@ import {
 	validatePrefix,
 } from "../src/lib/keys";
 import { buildContentDisposition, inferContentType } from "../src/lib/mime";
+
+describe("Upload limit configuration", () => {
+	it("accepts standalone numeric and EveryApp string bindings", () => {
+		expect(getConfig({ MAX_UPLOAD_SIZE: 1024 }).maxUploadSize).toBe(1024);
+		expect(getConfig({ MAX_UPLOAD_SIZE: 0 }).maxUploadSize).toBe(0);
+		expect(getConfig({ MAX_UPLOAD_SIZE: " 1024 " }).maxUploadSize).toBe(1024);
+		expect(getConfig({ MAX_UPLOAD_SIZE: " " }).maxUploadSize).toBe(104857600);
+	});
+});
 
 describe("Object key validation & normalization", () => {
 	it("preserves literal percent sequences in validateObjectKey while decoding URL paths once", () => {

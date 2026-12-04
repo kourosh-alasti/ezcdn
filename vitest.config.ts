@@ -12,6 +12,7 @@ export default defineWorkersConfig({
 						SIGNING_SECRET: "test-signing-secret",
 						DEFAULT_VISIBILITY: "private",
 						CONSOLE_ENABLED: "true",
+						MAX_UPLOAD_SIZE: 104857600,
 						BUCKET_LABEL: "test-assets",
 					},
 				},

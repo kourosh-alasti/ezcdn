@@ -13,7 +13,7 @@ export type Bindings = Partial<EveryAppEnv> & {
 	PUBLIC_CACHE_CONTROL?: string;
 	CONSOLE_ENABLED?: string;
 	CORS_ALLOWED_ORIGINS?: string;
-	MAX_UPLOAD_SIZE?: string;
+	MAX_UPLOAD_SIZE?: string | number;
 	PUBLIC_BASE_URL?: string;
 	BUCKET_LABEL?: string;
 };
@@ -75,7 +75,13 @@ export function getConfig(env: Bindings): AppConfig {
 	const consoleEnabled = env.CONSOLE_ENABLED?.trim().toLowerCase() !== "false";
 	const corsAllowedOrigins = env.CORS_ALLOWED_ORIGINS?.trim() || "*";
 
-	const parsedMaxSize = Number(env.MAX_UPLOAD_SIZE?.trim() || DEFAULT_MAX_UPLOAD_SIZE);
+	const uploadLimit = env.MAX_UPLOAD_SIZE;
+	let parsedMaxSize = DEFAULT_MAX_UPLOAD_SIZE;
+	if (typeof uploadLimit === "string") {
+		parsedMaxSize = Number(uploadLimit.trim() || DEFAULT_MAX_UPLOAD_SIZE);
+	} else if (uploadLimit !== undefined) {
+		parsedMaxSize = uploadLimit;
+	}
 	const maxUploadSize =
 		Number.isSafeInteger(parsedMaxSize) && parsedMaxSize >= 0 ? parsedMaxSize : 0;
 
