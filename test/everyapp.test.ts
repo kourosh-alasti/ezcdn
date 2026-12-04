@@ -17,18 +17,19 @@ async function publicRequest(url: string, init?: RequestInit): Promise<Request> 
 	return new Request(url, { ...init, headers });
 }
 
-function makeEveryAppEnv(): Bindings {
+function makeEveryAppEnv(extra?: Partial<Bindings>): Bindings {
 	return testEnv({
 		appId: "ezcdn",
 		assets: (workerEnv as unknown as Bindings).ASSET_BUCKET,
 		SIGNING_SECRET: "everyapp-test-signing-secret",
 		DEFAULT_VISIBILITY: "private",
 		BUCKET_LABEL: "team-assets",
+		...extra,
 	}) as unknown as Bindings;
 }
 
 describe("EveryApp runtime & MCP tools integration", () => {
-	it("authenticates console & API via EveryApp Gateway identity and serves /o/** publicly", async () => {
+	it("authenticates console & API via EveryApp Gateway identity and serves /o/** publicly (including % keys via /o/_b64/)", async () => {
 		const env = makeEveryAppEnv();
 
 		// Unauthenticated request without Gateway identity header is refused (401) by everyApp()
@@ -86,7 +87,7 @@ describe("EveryApp runtime & MCP tools integration", () => {
 		expect(loginRes.status).toBe(400);
 		await loginRes.text();
 
-		// Upload a public object and a private object as a signed-in member
+		// Upload a public object, a public `%`-filename object, and a private object
 		const pubPutReq = await testRequest(
 			"https://ezcdn.apps.example.com/api/v1/objects/ea-test/banner.txt?visibility=public",
 			{
@@ -99,6 +100,29 @@ describe("EveryApp runtime & MCP tools integration", () => {
 		expect(pubPutRes.status).toBe(201);
 		const pubPutJson = (await pubPutRes.json()) as { data: { url: string } };
 		expect(pubPutJson.data.url).toBe("https://ezcdn.apps.example.com/o/ea-test/banner.txt");
+
+		const pctPutReq = await testRequest(
+			"https://ezcdn.apps.example.com/api/v1/objects/ea-test/100%25-organic.txt?visibility=public",
+			{
+				appId: "ezcdn",
+				method: "PUT",
+				body: new TextEncoder().encode("organic-percent"),
+			},
+		);
+		const pctPutRes = await entry.fetch(pctPutReq, env, testContext());
+		expect(pctPutRes.status).toBe(201);
+		const pctPutJson = (await pctPutRes.json()) as { data: { key: string; url: string } };
+		expect(pctPutJson.data.key).toBe("ea-test/100%-organic.txt");
+		// Gateway-compatible `/o/_b64/...` URL contains zero `%` characters
+		expect(pctPutJson.data.url).toContain("/o/_b64/");
+		expect(pctPutJson.data.url).not.toContain("%");
+
+		const anonPctReq = await publicRequest(pctPutJson.data.url);
+		const anonPctCtx = testContext();
+		const anonPctRes = await entry.fetch(anonPctReq, env, anonPctCtx);
+		expect(anonPctRes.status).toBe(200);
+		expect(await anonPctRes.text()).toBe("organic-percent");
+		await Promise.all(anonPctCtx.waited);
 
 		const privPutReq = await testRequest(
 			"https://ezcdn.apps.example.com/api/v1/objects/ea-test/secret.txt?visibility=private",
@@ -120,10 +144,10 @@ describe("EveryApp runtime & MCP tools integration", () => {
 		expect(await anonPubRes.text()).toBe("public-banner");
 		await Promise.all(anonPubCtx.waited);
 
-		// Anonymous visitor on /o/** is blocked from fetching the private object
+		// Anonymous visitor on /o/** gets 404 for private object (hides existence)
 		const anonPrivReq = await publicRequest("https://ezcdn.apps.example.com/o/ea-test/secret.txt");
 		const anonPrivRes = await entry.fetch(anonPrivReq, env, testContext());
-		expect(anonPrivRes.status).toBe(401);
+		expect(anonPrivRes.status).toBe(404);
 		await anonPrivRes.text();
 
 		// Signed-in EveryApp member CAN fetch the private object directly (for console previews)
@@ -166,15 +190,15 @@ describe("EveryApp runtime & MCP tools integration", () => {
 		await cleanupRes.text();
 	});
 
-	it("exposes MCP agent tools and enforces read/write scopes", async () => {
-		const env = makeEveryAppEnv();
+	it("exposes MCP agent tools with destructive hints, MAX_UPLOAD_SIZE, literal %20 keys, and scope enforcement", async () => {
+		const env = makeEveryAppEnv({ MAX_UPLOAD_SIZE: "64" });
 
 		const catalog = await listTools(entry, { env, ctx: testContext() });
-		const toolNames = catalog.tools.map((t) => t.name);
-		expect(toolNames).toContain("list_objects");
-		expect(toolNames).toContain("put_text_object");
-		expect(toolNames).toContain("create_signed_url");
-		expect(toolNames).toContain("delete_object");
+		const byName = new Map(catalog.tools.map((t) => [t.name, t]));
+		expect(byName.has("list_objects")).toBe(true);
+		expect(byName.get("put_text_object")?.annotations?.destructiveHint).toBe(true);
+		expect(byName.get("copy_object")?.annotations?.destructiveHint).toBe(true);
+		expect(byName.get("delete_object")?.annotations?.destructiveHint).toBe(true);
 
 		// Read-only MCP connection cannot invoke a write tool
 		const refused = await callTool(
@@ -185,43 +209,67 @@ describe("EveryApp runtime & MCP tools integration", () => {
 		);
 		expect("error" in refused).toBe(true);
 
-		// Full MCP connection can upload, read, sign, update, and delete
-		const putRes = await callTool(
+		// Oversized MCP upload is rejected cleanly by MAX_UPLOAD_SIZE
+		const oversized = await callTool(
 			entry,
 			"put_text_object",
-			{ key: "mcp/hello.md", content: "# Hello EveryApp", visibility: "private" },
+			{ key: "mcp/too-big.txt", content: "x".repeat(128), visibility: "private" },
 			{ env, ctx: testContext() },
 		);
-		expect("result" in putRes).toBe(true);
+		expect("result" in oversized && oversized.result.isError).toBe(true);
 
-		const readRes = await callTool(
+		// Distinct literal `%20` vs space keys remain isolated across put, read, sign, and delete
+		const putPct = await callTool(
+			entry,
+			"put_text_object",
+			{ key: "mcp/sales%20report.txt", content: "literal-percent", visibility: "private" },
+			{ env, ctx: testContext() },
+		);
+		expect("result" in putPct && !putPct.result.isError).toBe(true);
+
+		const putSpace = await callTool(
+			entry,
+			"put_text_object",
+			{ key: "mcp/sales report.txt", content: "space-version", visibility: "private" },
+			{ env, ctx: testContext() },
+		);
+		expect("result" in putSpace && !putSpace.result.isError).toBe(true);
+
+		// Deleting `mcp/sales%20report.txt` must NOT touch `mcp/sales report.txt`
+		const delPct = await callTool(
+			entry,
+			"delete_object",
+			{ key: "mcp/sales%20report.txt" },
+			{ env, ctx: testContext() },
+		);
+		expect("result" in delPct && !delPct.result.isError).toBe(true);
+
+		const readSpace = await callTool(
 			entry,
 			"read_text_object",
-			{ key: "mcp/hello.md" },
+			{ key: "mcp/sales report.txt" },
 			{ env, ctx: testContext(), scopes: ["mcp:read"] },
 		);
-		expect("result" in readRes).toBe(true);
-		if ("result" in readRes) {
-			expect(readRes.result.content[0]?.text).toContain("# Hello EveryApp");
+		expect("result" in readSpace && !readSpace.result.isError).toBe(true);
+		if ("result" in readSpace) {
+			expect(readSpace.result.content[0]?.text).toContain("space-version");
 		}
 
+		// Sign and delete remaining key
 		const signRes = await callTool(
 			entry,
 			"create_signed_url",
-			{ key: "mcp/hello.md", expiresIn: 600 },
+			{ key: "mcp/sales report.txt", expiresIn: 600 },
 			{ env, ctx: testContext(), scopes: ["mcp:read"] },
 		);
-		expect("result" in signRes).toBe(true);
-		if ("result" in signRes) {
-			expect(signRes.result.content[0]?.text).toContain("/o/mcp/hello.md?");
-		}
+		expect("result" in signRes && !signRes.result.isError).toBe(true);
 
-		const delRes = await callTool(
+		const delSpace = await callTool(
 			entry,
 			"delete_object",
-			{ key: "mcp/hello.md" },
+			{ key: "mcp/sales report.txt" },
 			{ env, ctx: testContext() },
 		);
-		expect("result" in delRes).toBe(true);
+		expect("result" in delSpace && !delSpace.result.isError).toBe(true);
 	});
 });
