@@ -1,5 +1,10 @@
 import { SELF } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
+import {
+	createConsoleLoginToken,
+	createSessionToken,
+	verifyConsoleLoginToken,
+} from "../src/lib/crypto";
 
 const API_KEY = "test-api-key-secret";
 
@@ -106,6 +111,46 @@ describe("ezcdn Worker integration", () => {
 			headers: { Cookie: cookiePair },
 		});
 		expect(logoutRes.status).toBe(200);
+	});
+
+	it("exchanges an HTTPS console sign-in link for a session only on its intended origin", async () => {
+		const origin = "https://assets.example.com";
+		const secret = "test-console-login-secret";
+		const loginToken = await createConsoleLoginToken(secret, origin);
+		const login = (destination: string, token: string) =>
+			req(`${destination}/api/v1/auth/login`, {
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({ loginToken: token }),
+			});
+
+		expect((await login("https://other.example.com", loginToken)).status).toBe(401);
+		const insecureOrigin = "http://assets.example.com";
+		const insecureToken = await createConsoleLoginToken(secret, insecureOrigin);
+		expect((await login(insecureOrigin, insecureToken)).status).toBe(401);
+		const sessionToken = await createSessionToken({
+			API_KEY,
+			SIGNING_SECRET: "test-signing-secret",
+		});
+		expect(sessionToken).toBeTruthy();
+		expect((await login(origin, sessionToken ?? "")).status).toBe(401);
+		expect((await login(origin, await createConsoleLoginToken(API_KEY, origin))).status).toBe(401);
+		const expiry = Number(loginToken.split(".")[0]);
+		expect(await verifyConsoleLoginToken(secret, origin, loginToken, expiry)).toBe(false);
+
+		const unauthorized = await req(`${origin}/api/v1/objects`, {
+			headers: { Authorization: `Bearer ${loginToken}`, Cookie: `ezcdn_session=${loginToken}` },
+		});
+		expect(unauthorized.status).toBe(401);
+
+		const response = await login(origin, loginToken);
+		expect(response.status).toBe(200);
+		const cookie = response.headers.get("set-cookie") ?? "";
+		expect(cookie).toContain("Secure");
+		expect(cookie).toContain("HttpOnly");
+		expect(
+			(await req(`${origin}/api/v1/objects`, { headers: { Cookie: cookie.split(";")[0] } })).status,
+		).toBe(200);
 	});
 
 	it("uploads and serves public assets with MIME inference, ETag/304, HEAD, Range/If-Range, download, CSP sandbox, and CORS", async () => {

@@ -3,12 +3,12 @@ import type { Context } from "hono";
 import { getCookie } from "hono/cookie";
 import { createMiddleware } from "hono/factory";
 import type { HonoContext } from "../ctx";
-import { isEveryAppRuntime } from "../ctx";
+import { getCloudflareAccessAudience, isEveryAppRuntime } from "../ctx";
 import { SESSION_COOKIE_NAME, timingSafeEqual, verifySessionToken } from "../lib/crypto";
 
 export type AuthCheckResult =
 	| { authorized: true; method: "everyapp"; user: EveryAppUser }
-	| { authorized: true; method: "api-key" | "session"; user: null }
+	| { authorized: true; method: "api-key" | "session" | "cloudflare-access"; user: null }
 	| { authorized: false; reason: "unconfigured" | "unauthorized" };
 
 function extractApiKey(ctx: Context<HonoContext>): string | null {
@@ -36,6 +36,14 @@ export async function checkRequestAuth(ctx: Context<HonoContext>): Promise<AuthC
 			// Unauthenticated or invalid identity token
 		}
 		return { authorized: false, reason: "unauthorized" };
+	}
+
+	const audience = getCloudflareAccessAudience(ctx.env);
+	if (audience) {
+		const execution = ctx.executionCtx as ExecutionContext & { access?: { aud: string } };
+		return execution.access?.aud === audience
+			? { authorized: true, method: "cloudflare-access", user: null }
+			: { authorized: false, reason: "unauthorized" };
 	}
 
 	const configuredKey = ctx.env.API_KEY?.trim();
@@ -82,10 +90,25 @@ export const requireAuth = createMiddleware<HonoContext>(async (ctx, next) => {
 				success: false,
 				error: isEveryAppRuntime(ctx.env)
 					? "Unauthorized: Sign in through the EveryApp Gateway."
-					: "Unauthorized: Provide a valid X-API-Key, Bearer token, or console session.",
+					: getCloudflareAccessAudience(ctx.env)
+						? "Unauthorized: Sign in through Cloudflare Access."
+						: "Unauthorized: Provide a valid X-API-Key, Bearer token, or console session.",
 			},
 			401,
 		);
+	}
+
+	if (
+		result.method === "cloudflare-access" &&
+		!["GET", "HEAD", "OPTIONS"].includes(ctx.req.method)
+	) {
+		const origin = ctx.req.header("origin");
+		if (origin && origin !== new URL(ctx.req.url).origin) {
+			return ctx.json(
+				{ success: false, error: "Cross-origin management requests are forbidden." },
+				403,
+			);
+		}
 	}
 
 	ctx.set("authMethod", result.method);

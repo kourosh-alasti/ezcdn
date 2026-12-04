@@ -7,7 +7,7 @@ import { consoleApp, renderConsoleResponse } from "./routes/console";
 import { docs } from "./routes/docs";
 import { objects, stats } from "./routes/objects";
 import { openapi } from "./routes/openapi";
-import { createServeRoute } from "./routes/serve";
+import { CONSOLE_CONTENT_PREFIX, createServeRoute } from "./routes/serve";
 
 const EVERYAPP_ICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
   <defs>
@@ -87,8 +87,11 @@ api.use("/objects/*", requireAuth);
 api.use("/objects", requireAuth);
 api.use("/stats/*", requireAuth);
 api.use("/stats", requireAuth);
+api.use("/content/*", requireAuth);
+api.use("/content", requireAuth);
 api.route("/objects", objects);
 api.route("/stats", stats);
+api.route("/content", createServeRoute(CONSOLE_CONTENT_PREFIX));
 
 app.route("/api/v1", api);
 

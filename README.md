@@ -57,9 +57,39 @@ pnpm dev:everyapp
 
 ---
 
-## Option 2: Standalone Cloudflare Workers (Custom Domain)
+## Option 2: Standalone Cloudflare Workers
 
-### 1. Local development
+### One-command install
+
+From a checkout, with Node.js 22.18+ and pnpm installed, run:
+
+```bash
+pnpm install:standalone
+```
+
+Wrangler opens Cloudflare sign-in if needed. Choose an account if you have more than one, or set `CLOUDFLARE_ACCOUNT_ID` when running the command. The installer creates an R2 bucket and deploys ezcdn to a `workers.dev` URL. Cloudflare may prompt you to register a `workers.dev` subdomain or enable R2 if your account needs it.
+
+Open the console sign-in link printed in the terminal within five minutes. For a fresh link, run `pnpm console:standalone` from the same checkout. The installer saves credentials with owner-only permissions in the ignored `.wrangler/ezcdn-standalone/` directory. Its `credentials.json` also contains the API key for scripts. Running the installer again resumes an incomplete install or prints a fresh link for a completed one.
+
+To update the Worker from a newer checkout with the same local install files, run:
+
+```bash
+pnpm deploy --config .wrangler/ezcdn-standalone/wrangler.json
+```
+
+### Sign in from any device with Cloudflare Access
+
+Enable a [Cloudflare Zero Trust organization](https://developers.cloudflare.com/cloudflare-one/setup/) on the selected account once. Then run this command for a fresh install or from the checkout that installed your Worker.
+
+```bash
+pnpm install:standalone --access
+```
+
+The installer uses the Cloudflare CLI to create an Access application for `/_console` and `/api/v1`. It allows the email address from your Cloudflare CLI session. Set `EZCDN_ACCESS_EMAIL` to use a different address, for example when deploying with a scoped API token. The token needs permission to read the Zero Trust organization and manage Access apps and policies, in addition to the Worker and R2 permissions used by Wrangler.
+
+Open the printed console URL on any device and sign in with an identity provider configured in your Zero Trust organization. Manage additional admins and sign-in methods in Zero Trust. Public asset URLs and signed share links continue to work directly. To automate the protected management API, add a [Service Auth policy with an Access service token](https://developers.cloudflare.com/cloudflare-one/access-controls/service-credentials/service-tokens/).
+
+### Local development
 
 ```bash
 pnpm install
@@ -70,7 +100,7 @@ pnpm dev
 
 Open `http://localhost:8787` (redirects to `/_console`) and sign in with your `API_KEY`.
 
-### 2. Deploy to Cloudflare with a custom domain
+### Manual deployment with a custom domain
 
 1. Create your R2 bucket:
 

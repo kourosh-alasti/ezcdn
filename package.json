@@ -8,6 +8,8 @@
 		"dev": "wrangler dev",
 		"dev:remote": "wrangler dev --remote",
 		"dev:everyapp": "everyapp dev",
+		"install:standalone": "pnpm install --frozen-lockfile && node scripts/standalone.mjs install",
+		"console:standalone": "node scripts/standalone.mjs console",
 		"deploy": "wrangler deploy --minify",
 		"deploy:everyapp": "everyapp deploy",
 		"release:everyapp": "everyapp release",

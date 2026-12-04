@@ -8,6 +8,8 @@ export type Bindings = Partial<EveryAppEnv> & {
 	/** EveryApp R2 binding (declared in everyapp.config.ts) */
 	assets?: R2Bucket;
 	API_KEY?: string;
+	CLOUDFLARE_ACCESS_AUD?: string;
+	CONSOLE_LOGIN_SECRET?: string;
 	SIGNING_SECRET?: string;
 	DEFAULT_VISIBILITY?: string;
 	PUBLIC_CACHE_CONTROL?: string;
@@ -19,7 +21,7 @@ export type Bindings = Partial<EveryAppEnv> & {
 };
 
 export type HonoVariables = {
-	authMethod?: "api-key" | "session" | "everyapp";
+	authMethod?: "api-key" | "session" | "everyapp" | "cloudflare-access";
 	everyAppUser?: EveryAppUser | null;
 };
 
@@ -46,6 +48,10 @@ const DEFAULT_MAX_UPLOAD_SIZE = 100 * 1024 * 1024; // 100 MiB
 
 export function isEveryAppRuntime(env: Bindings): boolean {
 	return Boolean(env.EVERYAPP_APP_ID && env.EVERYAPP_APP_ID.trim().length > 0);
+}
+
+export function getCloudflareAccessAudience(env: Bindings): string | undefined {
+	return isEveryAppRuntime(env) ? undefined : env.CLOUDFLARE_ACCESS_AUD?.trim() || undefined;
 }
 
 export function getBucket(env: Bindings): R2Bucket {

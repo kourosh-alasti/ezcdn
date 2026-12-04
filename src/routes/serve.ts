@@ -13,6 +13,8 @@ import { buildContentDisposition, inferContentType } from "../lib/mime";
 import { getObjectVisibility, isFolderMarkerObject } from "../lib/r2";
 import { checkRequestAuth } from "../middleware/auth";
 
+export const CONSOLE_CONTENT_PREFIX = "/api/v1/content";
+
 const SANDBOXED_MEDIA_TYPES = new Set([
 	"text/html",
 	"application/xhtml+xml",
@@ -303,8 +305,9 @@ async function handleServe(
 		rawPath = "";
 	}
 
+	const isConsoleContent = stripPrefix === CONSOLE_CONTENT_PREFIX;
 	const keyCheck =
-		stripPrefix === "/o" && rawPath.startsWith("/_b64/")
+		(stripPrefix === "/o" || isConsoleContent) && rawPath.startsWith("/_b64/")
 			? decodeBase64UrlKey(rawPath.slice("/_b64/".length))
 			: decodeAndValidateObjectKey(rawPath);
 
@@ -329,7 +332,7 @@ async function handleServe(
 	}
 
 	const visibility = getObjectVisibility(head, config.defaultVisibility);
-	if (visibility === "private") {
+	if (visibility === "private" && !isConsoleContent) {
 		const denied = await authorizePrivateObject(
 			ctx,
 			key,
@@ -351,6 +354,7 @@ async function handleServe(
 		requestOrigin,
 		config.corsAllowedOrigins,
 	);
+	if (isConsoleContent) headers.set("Cache-Control", "private, no-store");
 	const hasContentEncoding = Boolean(head.httpMetadata?.contentEncoding);
 
 	if (
@@ -404,7 +408,9 @@ async function handleServe(
 	// deletion never reuse stale cached headers.
 	const hasCustomFilename = url.searchParams.has("filename");
 	const edgeCache =
-		visibility === "public" && !hasContentEncoding && !hasCustomFilename ? getEdgeCache() : null;
+		visibility === "public" && !isConsoleContent && !hasContentEncoding && !hasCustomFilename
+			? getEdgeCache()
+			: null;
 	const canonicalPath = buildObjectUrlPath(key, stripPrefix);
 	const cacheUrl = new URL(`${url.origin}${canonicalPath}`);
 	if (url.searchParams.get("download") === "1") {

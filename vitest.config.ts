@@ -9,6 +9,7 @@ export default defineWorkersConfig({
 				miniflare: {
 					bindings: {
 						API_KEY: "test-api-key-secret",
+						CONSOLE_LOGIN_SECRET: "test-console-login-secret",
 						SIGNING_SECRET: "test-signing-secret",
 						DEFAULT_VISIBILITY: "private",
 						CONSOLE_ENABLED: "true",

@@ -4,6 +4,7 @@ const encoder = new TextEncoder();
 
 export const SESSION_COOKIE_NAME = "ezcdn_session";
 export const SESSION_TTL_SECONDS = 60 * 60 * 24 * 7; // 7 days
+export const CONSOLE_LOGIN_TTL_SECONDS = 5 * 60;
 
 function toBase64Url(bytes: Uint8Array): string {
 	let binary = "";
@@ -150,13 +151,7 @@ export async function verifySignedRequest(
 		: { valid: false, reason: "invalid" };
 }
 
-export async function createSessionToken(
-	env: Bindings,
-	ttlSeconds = SESSION_TTL_SECONDS,
-): Promise<string | null> {
-	const secret = getSessionSecret(env);
-	if (!secret) return null;
-
+async function createExpiringToken(secret: string, ttlSeconds: number): Promise<string> {
 	const exp = Math.floor(Date.now() / 1000) + ttlSeconds;
 	const nonceBytes = new Uint8Array(12);
 	crypto.getRandomValues(nonceBytes);
@@ -165,15 +160,11 @@ export async function createSessionToken(
 	return `${payload}.${toBase64Url(sig)}`;
 }
 
-export async function verifySessionToken(
-	env: Bindings,
-	token: string | undefined,
-	nowSeconds = Math.floor(Date.now() / 1000),
+async function verifyExpiringToken(
+	secret: string,
+	token: string,
+	nowSeconds: number,
 ): Promise<boolean> {
-	if (!token) return false;
-	const secret = getSessionSecret(env);
-	if (!secret) return false;
-
 	const parts = token.split(".");
 	if (parts.length !== 3) return false;
 
@@ -188,4 +179,34 @@ export async function verifySessionToken(
 	if (!provided) return false;
 
 	return timingSafeEqualBytes(expected, provided);
+}
+
+export async function createSessionToken(
+	env: Bindings,
+	ttlSeconds = SESSION_TTL_SECONDS,
+): Promise<string | null> {
+	const secret = getSessionSecret(env);
+	return secret ? createExpiringToken(secret, ttlSeconds) : null;
+}
+
+export async function verifySessionToken(
+	env: Bindings,
+	token: string | undefined,
+	nowSeconds = Math.floor(Date.now() / 1000),
+): Promise<boolean> {
+	const secret = getSessionSecret(env);
+	return secret && token ? verifyExpiringToken(secret, token, nowSeconds) : false;
+}
+
+export function createConsoleLoginToken(secret: string, origin: string): Promise<string> {
+	return createExpiringToken(`ezcdn:console-login:${origin}:${secret}`, CONSOLE_LOGIN_TTL_SECONDS);
+}
+
+export function verifyConsoleLoginToken(
+	secret: string,
+	origin: string,
+	token: string,
+	nowSeconds = Math.floor(Date.now() / 1000),
+): Promise<boolean> {
+	return verifyExpiringToken(`ezcdn:console-login:${origin}:${secret}`, token, nowSeconds);
 }
