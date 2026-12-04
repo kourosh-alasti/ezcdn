@@ -1,0 +1,25 @@
+test/standalone-install.node.mjs
+  s_650879bda1f741::t_6b2eddf13d541b 165-168
+  s_650879bda1f741::t_62ed2c2523f88e 74-77,110-116,127,153-164
+scripts/standalone.mjs
+  s_650879bda1f741::t_62ed2c2523f88e 134-137,141
+  s_650879bda1f741::t_6b2eddf13d541b 138-140
+README.md
+  s_650879bda1f741::t_7ce6f05e21933c 70
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "523c42951be15c3deb880c994e7dbadb248bb644",
+  "prompts": {},
+  "sessions": {
+    "s_650879bda1f741": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a242df-93ef-7f93-8908-b2eba41c5a94",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kourosh Alasti <coding@kouroshalasti.com>"
+    }
+  }
+}
