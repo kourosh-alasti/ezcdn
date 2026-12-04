@@ -1,0 +1,29 @@
+scripts/standalone.mjs
+  s_650879bda1f741::t_e45f16f5e21710 3-11,16,30,41-55,68-70,110-124,126-127,139,164,169,174
+scripts/cloudflare-access.mjs
+  s_650879bda1f741::t_771f25d1b36831 23-34,36-39,41-42
+test/standalone-install.node.mjs
+  s_650879bda1f741::t_714a6212894b57 21-25
+  s_650879bda1f741::t_fd8adca993b07c 1-20,26-63,65,67-101,103-145
+  s_650879bda1f741::t_771f25d1b36831 64,66,102
+README.md
+  s_650879bda1f741::t_e02a51300f1424 77,136,220
+package.json
+  s_650879bda1f741::t_fd8adca993b07c 16
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "4358c3674f4e937b45d3841687ca260769b7e0f7",
+  "prompts": {},
+  "sessions": {
+    "s_650879bda1f741": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a242df-93ef-7f93-8908-b2eba41c5a94",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kourosh Alasti <coding@kouroshalasti.com>"
+    }
+  }
+}
