@@ -399,9 +399,9 @@ async function handleServe(
 		return new Response(rangedObj.body, buildManualBodyInit(206, headers, hasContentEncoding));
 	}
 
-	// Content-addressed (ETag-versioned) Edge Cache lookup for verified public objects.
-	// Bypass caches.default for precompressed Content-Encoding assets (Response.clone() can re-encode)
-	// and for custom `?filename=` overrides (prevents poisoning shared `?download=1` cache entries).
+	// Content-addressed (R2 object-version-keyed) Edge Cache lookup for verified public objects.
+	// Using `head.version` ensures re-uploads of identical bytes with new HTTP headers or after
+	// deletion never reuse stale cached headers.
 	const hasCustomFilename = url.searchParams.has("filename");
 	const edgeCache =
 		visibility === "public" && !hasContentEncoding && !hasCustomFilename ? getEdgeCache() : null;
@@ -410,7 +410,7 @@ async function handleServe(
 	if (url.searchParams.get("download") === "1") {
 		cacheUrl.searchParams.set("download", "1");
 	}
-	cacheUrl.searchParams.set("v", head.etag);
+	cacheUrl.searchParams.set("v", head.version);
 	const cacheKey = new Request(cacheUrl.toString(), { method: "GET" });
 
 	if (edgeCache) {

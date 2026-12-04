@@ -15,7 +15,8 @@ export type KeyValidationResult = { ok: true; key: string } | { ok: false; error
 
 export type KeyValidationOptions = {
 	allowTrailingSlash?: boolean;
-	allowFolderMarker?: boolean;
+	/** Reject `.ezcdn_folder` as the final object basename (used on write destinations). */
+	rejectFolderMarkerBasename?: boolean;
 };
 
 /**
@@ -57,12 +58,16 @@ export function validateObjectKey(
 		if (!seg || seg === "." || seg === "..") {
 			return { ok: false, error: "Object key cannot contain empty, '.', or '..' path segments" };
 		}
-		if (!options?.allowFolderMarker && seg === FOLDER_MARKER_BASENAME) {
-			return {
-				ok: false,
-				error: `Object segment '${FOLDER_MARKER_BASENAME}' is reserved for internal folder markers`,
-			};
-		}
+	}
+
+	if (
+		options?.rejectFolderMarkerBasename &&
+		segments[segments.length - 1] === FOLDER_MARKER_BASENAME
+	) {
+		return {
+			ok: false,
+			error: `Object basename '${FOLDER_MARKER_BASENAME}' is reserved for internal folder markers`,
+		};
 	}
 
 	if (RESERVED_ROOT_SEGMENTS.has(segments[0].toLowerCase())) {

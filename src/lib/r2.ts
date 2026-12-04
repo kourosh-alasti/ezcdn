@@ -59,18 +59,22 @@ export function serializeR2Object(
 
 /**
  * Best-effort local PoP edge cache purge for an object's URLs.
- * Note: served responses also key `caches.default` by object ETag after verifying live `head()`
- * visibility, so revocation & overwrites take effect immediately across all PoPs.
+ * Note: served responses also key `caches.default` by unique R2 object `version` after verifying
+ * live `head()` visibility, so revocation, overwrites, and metadata changes take effect immediately.
  */
-export async function purgeEdgeCache(baseUrl: string, key: string, etag?: string): Promise<void> {
+export async function purgeEdgeCache(
+	baseUrl: string,
+	key: string,
+	version?: string,
+): Promise<void> {
 	try {
 		const cacheStorage = caches as unknown as { default?: Cache };
 		const cache = cacheStorage?.default;
 		if (!cache) return;
 		const rootPath = `/${encodeKeyPath(key)}`;
 		const prefixedPath = buildObjectUrlPath(key, "/o");
-		const v = etag ? `?v=${encodeURIComponent(etag)}` : "";
-		const vDl = etag ? `?download=1&v=${encodeURIComponent(etag)}` : "?download=1";
+		const v = version ? `?v=${encodeURIComponent(version)}` : "";
+		const vDl = version ? `?download=1&v=${encodeURIComponent(version)}` : "?download=1";
 		const urls = [
 			`${baseUrl}${rootPath}${v}`,
 			`${baseUrl}${rootPath}${vDl}`,

@@ -229,7 +229,7 @@ objects.post("/", async (ctx) => {
 		candidateKey = safePrefix ? `${safePrefix}/${filename}` : filename;
 	}
 
-	const keyCheck = validateObjectKey(candidateKey);
+	const keyCheck = validateObjectKey(candidateKey, { rejectFolderMarkerBasename: true });
 	if (!keyCheck.ok) {
 		return ctx.json({ success: false, error: keyCheck.error }, 400);
 	}
@@ -274,7 +274,7 @@ objects.post("/", async (ctx) => {
 		return ctx.json({ success: false, error: "Failed to store object in R2" }, 500);
 	}
 
-	await purgeEdgeCache(baseUrl, keyCheck.key, previous?.etag);
+	await purgeEdgeCache(baseUrl, keyCheck.key, previous?.version);
 
 	return ctx.json(
 		{
@@ -365,7 +365,9 @@ objects.post("/copy", async (ctx) => {
 	if (!srcCheck.ok) {
 		return ctx.json({ success: false, error: `Invalid sourceKey: ${srcCheck.error}` }, 400);
 	}
-	const dstCheck = validateObjectKey(parsed.data.destinationKey);
+	const dstCheck = validateObjectKey(parsed.data.destinationKey, {
+		rejectFolderMarkerBasename: true,
+	});
 	if (!dstCheck.ok) {
 		return ctx.json({ success: false, error: `Invalid destinationKey: ${dstCheck.error}` }, 400);
 	}
@@ -396,9 +398,9 @@ objects.post("/copy", async (ctx) => {
 
 	if (parsed.data.deleteSource && srcCheck.key !== dstCheck.key) {
 		await bucket.delete(srcCheck.key);
-		await purgeEdgeCache(baseUrl, srcCheck.key, prevSrc?.etag);
+		await purgeEdgeCache(baseUrl, srcCheck.key, prevSrc?.version);
 	}
-	await purgeEdgeCache(baseUrl, dstCheck.key, prevDst?.etag);
+	await purgeEdgeCache(baseUrl, dstCheck.key, prevDst?.version);
 
 	return ctx.json({
 		success: true,
@@ -647,7 +649,7 @@ objects.patch("/meta/*", async (ctx) => {
 		);
 	}
 
-	await purgeEdgeCache(baseUrl, keyCheck.key, existing.etag);
+	await purgeEdgeCache(baseUrl, keyCheck.key, existing.version);
 
 	return ctx.json({
 		success: true,
@@ -666,7 +668,7 @@ objects.put("/*", async (ctx) => {
 	const baseUrl = resolveBaseUrl(ctx.req.url, ctx.env);
 
 	const rawKey = extractPathRemainder(ctx.req.url, "/objects/");
-	const keyCheck = decodeAndValidateObjectKey(rawKey);
+	const keyCheck = decodeAndValidateObjectKey(rawKey, { rejectFolderMarkerBasename: true });
 	if (!keyCheck.ok) {
 		return ctx.json({ success: false, error: keyCheck.error }, 400);
 	}
@@ -792,7 +794,7 @@ objects.put("/*", async (ctx) => {
 		return ctx.json({ success: false, error: "Failed to store object in R2" }, 500);
 	}
 
-	await purgeEdgeCache(baseUrl, keyCheck.key, previous?.etag);
+	await purgeEdgeCache(baseUrl, keyCheck.key, previous?.version);
 
 	return ctx.json(
 		{
@@ -819,7 +821,7 @@ objects.delete("/*", async (ctx) => {
 	}
 
 	await getBucket(ctx.env).delete(keyCheck.key);
-	await purgeEdgeCache(baseUrl, keyCheck.key, existing.etag);
+	await purgeEdgeCache(baseUrl, keyCheck.key, existing.version);
 
 	return ctx.json({
 		success: true,

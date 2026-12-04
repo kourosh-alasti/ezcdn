@@ -40,7 +40,11 @@ describe("Object key validation & normalization", () => {
 		expect(validateObjectKey("images//double.png").ok).toBe(false);
 		expect(validateObjectKey("images\\windows.png").ok).toBe(false);
 		expect(validateObjectKey("bad\0key.txt").ok).toBe(false);
-		expect(validateObjectKey("assets/.ezcdn_folder").ok).toBe(false);
+		// Folder marker basename is rejected on write destinations, while pre-existing paths remain readable
+		expect(validateObjectKey("assets/.ezcdn_folder", { rejectFolderMarkerBasename: true }).ok).toBe(
+			false,
+		);
+		expect(validateObjectKey("project/.ezcdn_folder/report.txt").ok).toBe(true);
 		expect(validateObjectKey("").ok).toBe(false);
 		expect(decodeAndValidateObjectKey("images/a%2Fb.png").ok).toBe(false);
 	});

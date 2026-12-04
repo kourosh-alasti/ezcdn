@@ -931,37 +931,49 @@ export const CONSOLE_SCRIPT = `
 			copyText($("drawer-signed-url").value, "Copied signed URL");
 		});
 
-		const runCopyOrMove = async (deleteSource, overwrite = false) => {
-			if (!state.activeObject) return;
-			const destinationKey = $("drawer-move-dest").value.trim();
-			if (!destinationKey || destinationKey === state.activeObject.key) {
-				toast("Enter a different destination key", "error");
-				return;
-			}
+		const executeCopyOrMove = async ({ sourceKey, destinationKey, deleteSource, overwrite }) => {
 			try {
 				const res = await api("/api/v1/objects/copy", {
 					method: "POST",
 					headers: { "Content-Type": "application/json" },
 					body: JSON.stringify({
-						sourceKey: state.activeObject.key,
+						sourceKey,
 						destinationKey,
 						deleteSource,
 						overwrite,
 					}),
 				});
 				toast((deleteSource ? "Moved" : "Copied") + " to " + res.key, "success");
-				state.activeObject = res;
-				renderInspector(res);
+				if (state.activeObject?.key === sourceKey) {
+					state.activeObject = res;
+					renderInspector(res);
+				}
 				await Promise.all([loadObjects(), loadStats()]);
 			} catch (err) {
 				if (err.status === 409 && !overwrite) {
 					if (confirm("Destination '" + destinationKey + "' already exists. Overwrite it?")) {
-						await runCopyOrMove(deleteSource, true);
+						await executeCopyOrMove({
+							sourceKey,
+							destinationKey,
+							deleteSource,
+							overwrite: true,
+						});
 					}
 					return;
 				}
 				toast(err.message, "error");
 			}
+		};
+
+		const runCopyOrMove = async (deleteSource) => {
+			if (!state.activeObject) return;
+			const sourceKey = state.activeObject.key;
+			const destinationKey = $("drawer-move-dest").value.trim();
+			if (!destinationKey || destinationKey === sourceKey) {
+				toast("Enter a different destination key", "error");
+				return;
+			}
+			await executeCopyOrMove({ sourceKey, destinationKey, deleteSource, overwrite: false });
 		};
 		$("drawer-move-btn").addEventListener("click", () => runCopyOrMove(true));
 		$("drawer-copy-obj-btn").addEventListener("click", () => runCopyOrMove(false));
