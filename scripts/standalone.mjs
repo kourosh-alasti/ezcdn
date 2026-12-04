@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import {
 	linkSync,
 	mkdirSync,
@@ -13,11 +13,11 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { createInterface } from "node:readline/promises";
-import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { unstable_readConfig } from "wrangler";
 import { CONSOLE_LOGIN_TTL_SECONDS, createConsoleLoginToken } from "../src/lib/crypto.ts";
 import { createAccessProvisioner } from "./cloudflare-access.mjs";
+import { acquireDeploymentLock, acquireLock } from "./standalone-deployment.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const installDir = join(root, ".wrangler", "ezcdn-standalone");
@@ -27,7 +27,8 @@ const originPath = join(installDir, "origin");
 const accessPath = join(installDir, "access-audience");
 const require = createRequire(import.meta.url);
 const wrangler = join(dirname(require.resolve("wrangler/package.json")), "bin", "wrangler.js");
-const SQLITE_BUSY = 5;
+const wranglerCli = require.resolve("wrangler");
+const deploymentPreload = new URL("./standalone-deployment.mjs", import.meta.url).href;
 
 function readIfExists(path) {
 	try {
@@ -107,23 +108,26 @@ async function chooseAccount(defaultAccount) {
 
 async function install(enableAccess) {
 	mkdirSync(installDir, { recursive: true, mode: 0o700 });
-	// Hold the checkout lock across all state reads and remote operations. The OS
-	// releases the SQLite transaction lock when the installer process exits.
-	const lock = new DatabaseSync(join(installDir, "install.lock"));
+	const lock = acquireLock(
+		join(installDir, "install.lock"),
+		"An ezcdn install is already running in this checkout.",
+	);
 	try {
+		const owner = randomUUID();
+		const deploymentLock = acquireDeploymentLock(installDir);
 		try {
-			lock.exec("BEGIN IMMEDIATE");
-		} catch (error) {
-			if (error.errcode !== SQLITE_BUSY) throw error;
-			throw new Error("An ezcdn install is already running in this checkout.");
+			// Disqualify a previous installer’s child that has yet to acquire its lock.
+			writeState(join(installDir, "deploy-owner"), owner);
+		} finally {
+			deploymentLock.close();
 		}
-		await installLocked(enableAccess);
+		await installLocked(enableAccess, owner);
 	} finally {
 		lock.close();
 	}
 }
 
-async function installLocked(enableAccess) {
+async function installLocked(enableAccess, owner) {
 	const source = unstable_readConfig({ config: join(root, "wrangler.jsonc") });
 	if (!readIfExists(credentialsPath)) {
 		const accountId = await chooseAccount(source.account_id);
@@ -160,17 +164,17 @@ async function installLocked(enableAccess) {
 				preview_urls: false,
 				r2_buckets: [{ binding: "ASSET_BUCKET", bucket_name: `${workerName}-assets` }],
 			};
-	const origin = savedOrigin ?? deploy(config, secrets);
+	const origin = savedOrigin ?? deploy(config, owner, secrets);
 	if (!savedOrigin) writeState(originPath, origin);
 	if (provisionAccess) {
 		const audience = provisionAccess(workerName, origin);
 		config.vars.CLOUDFLARE_ACCESS_AUD = audience;
-		deploy(config);
+		deploy(config, owner);
 		writeState(accessPath, audience);
 	}
 }
 
-function deploy(config, secrets) {
+function deploy(config, owner, secrets) {
 	writeState(configPath, JSON.stringify(config, null, "\t"));
 
 	const tempDir = mkdtempSync(join(tmpdir(), "ezcdn-install-"));
@@ -182,9 +186,21 @@ function deploy(config, secrets) {
 			writeFileSync(secretsPath, JSON.stringify(secrets), { mode: 0o600 });
 			args.push("--secrets-file", secretsPath);
 		}
-		const deployment = runWrangler(args, {
-			env: { ...process.env, WRANGLER_OUTPUT_FILE_PATH: outputPath },
-		});
+		const deployment = spawnSync(
+			process.execPath,
+			["--import", deploymentPreload, wranglerCli, ...args],
+			{
+				cwd: root,
+				stdio: "inherit",
+				env: {
+					...process.env,
+					WRANGLER_OUTPUT_FILE_PATH: outputPath,
+					EZCDN_DEPLOY_INSTALL_DIR: installDir,
+					EZCDN_DEPLOY_OWNER: owner,
+				},
+			},
+		);
+		if (deployment.error) throw deployment.error;
 		if (deployment.status !== 0) {
 			throw new Error(
 				"Deployment stopped. Run the installer again to resume with the same resources.",

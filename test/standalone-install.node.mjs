@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -20,6 +21,7 @@ function fixture(t) {
 	}
 	for (const path of [
 		"scripts/standalone.mjs",
+		"scripts/standalone-deployment.mjs",
 		"scripts/cloudflare-access.mjs",
 		"src/lib/crypto.ts",
 	]) {
@@ -32,17 +34,26 @@ function fixture(t) {
 	}
 	write(
 		"node_modules/wrangler/index.js",
-		'export const unstable_readConfig = () => ({ main: "src/index.ts", vars: {} });',
-	);
-	write(
-		"node_modules/wrangler/bin/wrangler.js",
 		`import assert from "node:assert/strict";
 		import { spawnSync } from "node:child_process";
-		import { readFileSync, writeFileSync } from "node:fs";
+		import { existsSync, readFileSync, writeFileSync } from "node:fs";
+		import { setTimeout } from "node:timers/promises";
+		import { fileURLToPath } from "node:url";
+		export const unstable_readConfig = () => ({ main: "src/index.ts", vars: {} });
+		if (process.argv[1] === fileURLToPath(import.meta.url)) await deploy();
+		async function deploy() {
 		const args = process.argv.slice(2);
 		assert.equal(args[0], "deploy", "scoped tokens cannot use Wrangler account discovery");
 		const config = JSON.parse(readFileSync(args[args.indexOf("--config") + 1], "utf8"));
 		assert.equal(config.account_id, "${account}");
+		if (process.env.EZCDN_TEST_PAUSE) {
+			console.log("Wrangler started");
+			const deadline = Date.now() + 8000;
+			while (!existsSync("release-deploy")) {
+				assert.ok(Date.now() < deadline, "mocked Wrangler deployment did not resume");
+				await setTimeout(10);
+			}
+		}
 		if (process.env.EZCDN_TEST_OVERLAP) {
 			const competing = spawnSync(process.execPath, ["scripts/standalone.mjs", "install", "--access"], {
 				env: { ...process.env, EZCDN_TEST_OVERLAP: "" }, encoding: "utf8",
@@ -55,7 +66,12 @@ function fixture(t) {
 			type: "deploy", worker_name: config.name,
 			targets: ["https://" + config.name + ".test.workers.dev"],
 		}));
+		}
 		`,
+	);
+	write(
+		"node_modules/wrangler/bin/wrangler.js",
+		'throw new Error("unexpected account discovery");',
 	);
 	write(
 		"node_modules/cf/bin/cf",
@@ -88,12 +104,14 @@ function fixture(t) {
 		syncBuiltinESMExports();
 		`,
 	);
-	return {
-		run: ({ access = false, overlap = false, interrupt = false } = {}) => {
-			const args = ["scripts/standalone.mjs", "install"];
-			if (access) args.push("--access");
-			if (interrupt) args.unshift("--import", "./interrupt.mjs");
-			return spawnSync(process.execPath, args, {
+	function command({ access = false, overlap = false, interrupt = false, pause = false } = {}) {
+		const args = ["scripts/standalone.mjs", "install"];
+		if (access) args.push("--access");
+		if (interrupt) args.unshift("--import", "./interrupt.mjs");
+		return [
+			process.execPath,
+			args,
+			{
 				cwd,
 				env: {
 					...process.env,
@@ -101,12 +119,18 @@ function fixture(t) {
 					CLOUDFLARE_API_TOKEN: "scoped-test-token",
 					EZCDN_ACCESS_EMAIL: "admin@example.com",
 					EZCDN_TEST_OVERLAP: overlap ? "1" : "",
+					EZCDN_TEST_PAUSE: pause ? "1" : "",
 				},
 				encoding: "utf8",
 				timeout: 10_000,
-			});
-		},
+			},
+		];
+	}
+	return {
+		run: (options) => spawnSync(...command(options)),
+		start: (options) => spawn(...command(options)),
 		read: (path) => readFileSync(join(cwd, path), "utf8"),
+		write,
 	};
 }
 
@@ -141,5 +165,35 @@ test("reuses the original config and Access app after an interrupted config writ
 	assert.equal(resumed.status, 0, resumed.stderr);
 	assert.equal(read(`${state}/credentials.json`), credentials);
 	assert.equal(read(`${state}/origin`), origin);
+	assert.equal(JSON.parse(read("deployed.json")).vars.CLOUDFLARE_ACCESS_AUD, audience);
+});
+
+test("blocks an Access retry while Wrangler outlives a killed installer", async (t) => {
+	const { run, start, write, read } = fixture(t);
+	const installer = start({ pause: true });
+	const exited = once(installer, "exit");
+	const closed = once(installer, "close");
+	installer.stdout.setEncoding("utf8");
+	const started = new Promise((resolve, reject) => {
+		let output = "";
+		installer.stdout.on("data", (chunk) => {
+			output += chunk;
+			if (output.includes("Wrangler started")) resolve();
+		});
+		installer.once("close", () => reject(new Error("Wrangler did not start")));
+	});
+	try {
+		await started;
+		installer.kill("SIGKILL");
+		await exited;
+		const blocked = run({ access: true });
+		assert.equal(blocked.status, 1, blocked.stdout + blocked.stderr);
+		assert.match(blocked.stderr, /Wrangler deployment is still running/);
+	} finally {
+		write("release-deploy", "");
+		await closed;
+	}
+	const resumed = run({ access: true });
+	assert.equal(resumed.status, 0, resumed.stderr);
 	assert.equal(JSON.parse(read("deployed.json")).vars.CLOUDFLARE_ACCESS_AUD, audience);
 });
