@@ -1,0 +1,381 @@
+import type { Context } from "hono";
+import { Hono } from "hono";
+import type { HonoContext, Visibility } from "../ctx";
+import { getBucket, getConfig } from "../ctx";
+import { verifySignedRequest } from "../lib/crypto";
+import { getKeyBasename, normalizeObjectKey } from "../lib/keys";
+import { buildContentDisposition, inferContentType } from "../lib/mime";
+import { FOLDER_MARKER_KEY, getObjectVisibility } from "../lib/r2";
+import { checkRequestAuth } from "../middleware/auth";
+
+function applyCorsHeaders(
+	headers: Headers,
+	requestOrigin: string | undefined,
+	allowedOrigins: string,
+): void {
+	if (allowedOrigins === "*") {
+		headers.set("Access-Control-Allow-Origin", "*");
+	} else if (requestOrigin) {
+		const list = allowedOrigins
+			.split(",")
+			.map((o) => o.trim())
+			.filter(Boolean);
+		if (list.includes(requestOrigin)) {
+			headers.set("Access-Control-Allow-Origin", requestOrigin);
+			headers.append("Vary", "Origin");
+		}
+	}
+
+	headers.set("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS");
+	headers.set(
+		"Access-Control-Allow-Headers",
+		"Authorization, X-API-Key, Range, If-None-Match, If-Modified-Since",
+	);
+	headers.set(
+		"Access-Control-Expose-Headers",
+		"ETag, Content-Length, Content-Range, Accept-Ranges, X-Ezcdn-Visibility, X-Ezcdn-Cache",
+	);
+}
+
+type ByteRange = { start: number; end: number; length: number };
+
+function parseRangeHeader(
+	rangeHeader: string,
+	totalSize: number,
+): { ok: true; range: ByteRange } | { ok: false } {
+	if (totalSize <= 0) return { ok: false };
+	const match = /^bytes=(\d*)-(\d*)$/i.exec(rangeHeader.trim());
+	if (!match) return { ok: false };
+
+	const [, startStr, endStr] = match;
+	if (!startStr && !endStr) return { ok: false };
+
+	let start: number;
+	let end: number;
+
+	if (!startStr && endStr) {
+		const suffix = Number(endStr);
+		if (!Number.isInteger(suffix) || suffix <= 0) return { ok: false };
+		start = Math.max(0, totalSize - suffix);
+		end = totalSize - 1;
+	} else {
+		start = Number(startStr);
+		end = endStr ? Number(endStr) : totalSize - 1;
+		if (!Number.isInteger(start) || !Number.isInteger(end)) return { ok: false };
+		if (start < 0 || start >= totalSize) return { ok: false };
+		end = Math.min(end, totalSize - 1);
+		if (end < start) return { ok: false };
+	}
+
+	return {
+		ok: true,
+		range: { start, end, length: end - start + 1 },
+	};
+}
+
+function normalizeEtag(tag: string): string {
+	return tag.trim().replace(/^W\//i, "");
+}
+
+function matchesIfNoneMatch(header: string | undefined, httpEtag: string): boolean {
+	if (!header) return false;
+	const trimmed = header.trim();
+	if (trimmed === "*") return true;
+
+	const target = normalizeEtag(httpEtag);
+	return trimmed.split(",").some((part) => normalizeEtag(part) === target);
+}
+
+function matchesIfModifiedSince(header: string | undefined, uploaded: Date): boolean {
+	if (!header) return false;
+	const parsed = Date.parse(header);
+	if (Number.isNaN(parsed)) return false;
+	return Math.floor(uploaded.getTime() / 1000) <= Math.floor(parsed / 1000);
+}
+
+function buildObjectHeaders(
+	object: R2Object,
+	key: string,
+	visibility: Visibility,
+	publicCacheControl: string,
+	url: URL,
+	requestOrigin: string | undefined,
+	allowedOrigins: string,
+): Headers {
+	const headers = new Headers();
+	const contentType = inferContentType(key, object.httpMetadata?.contentType);
+	headers.set("Content-Type", contentType);
+	headers.set("ETag", object.httpEtag);
+	headers.set("Last-Modified", object.uploaded.toUTCString());
+	headers.set("Accept-Ranges", "bytes");
+	headers.set("X-Content-Type-Options", "nosniff");
+	headers.set("X-Ezcdn-Visibility", visibility);
+
+	if (object.httpMetadata?.contentEncoding) {
+		headers.set("Content-Encoding", object.httpMetadata.contentEncoding);
+	}
+	if (object.httpMetadata?.contentLanguage) {
+		headers.set("Content-Language", object.httpMetadata.contentLanguage);
+	}
+
+	if (visibility === "private") {
+		headers.set("Cache-Control", "private, no-store");
+	} else {
+		headers.set("Cache-Control", object.httpMetadata?.cacheControl || publicCacheControl);
+	}
+
+	if (url.searchParams.get("download") === "1") {
+		const filename = url.searchParams.get("filename")?.trim() || getKeyBasename(key);
+		headers.set("Content-Disposition", buildContentDisposition("attachment", filename));
+	} else if (object.httpMetadata?.contentDisposition) {
+		headers.set("Content-Disposition", object.httpMetadata.contentDisposition);
+	}
+
+	applyCorsHeaders(headers, requestOrigin, allowedOrigins);
+	return headers;
+}
+
+async function authorizePrivateObject(
+	ctx: Context<HonoContext>,
+	key: string,
+	url: URL,
+	requestOrigin: string | undefined,
+	allowedOrigins: string,
+): Promise<Response | null> {
+	const signedCheck = await verifySignedRequest(ctx.env, key, url);
+	if (signedCheck.valid) {
+		return null;
+	}
+
+	if (signedCheck.reason === "expired" || signedCheck.reason === "invalid") {
+		const headers = new Headers({
+			"Content-Type": "application/json; charset=utf-8",
+			"Cache-Control": "private, no-store",
+		});
+		applyCorsHeaders(headers, requestOrigin, allowedOrigins);
+		const message =
+			signedCheck.reason === "expired" ? "Signed URL has expired" : "Invalid signed URL signature";
+		return new Response(JSON.stringify({ success: false, error: message }), {
+			status: 403,
+			headers,
+		});
+	}
+
+	const auth = await checkRequestAuth(ctx);
+	if (auth.authorized) {
+		return null;
+	}
+
+	const headers = new Headers({
+		"Content-Type": "application/json; charset=utf-8",
+		"Cache-Control": "private, no-store",
+	});
+	applyCorsHeaders(headers, requestOrigin, allowedOrigins);
+	return new Response(
+		JSON.stringify({
+			success: false,
+			error: "Authentication or valid signed URL required to access private object",
+		}),
+		{ status: 401, headers },
+	);
+}
+
+function getEdgeCache(): Cache | null {
+	try {
+		const cacheStorage = caches as unknown as { default?: Cache };
+		return cacheStorage?.default ?? null;
+	} catch {
+		return null;
+	}
+}
+
+async function handleServe(
+	ctx: Context<HonoContext>,
+	isHead: boolean,
+	stripPrefix = "",
+): Promise<Response> {
+	const config = getConfig(ctx.env);
+	const url = new URL(ctx.req.url);
+	const requestOrigin = ctx.req.header("origin");
+
+	let rawPath = url.pathname;
+	if (stripPrefix && rawPath.startsWith(`${stripPrefix}/`)) {
+		rawPath = rawPath.slice(stripPrefix.length);
+	} else if (stripPrefix && rawPath === stripPrefix) {
+		rawPath = "";
+	}
+
+	const keyCheck = normalizeObjectKey(rawPath);
+	if (!keyCheck.ok) {
+		const headers = new Headers({ "Content-Type": "application/json; charset=utf-8" });
+		applyCorsHeaders(headers, requestOrigin, config.corsAllowedOrigins);
+		return new Response(JSON.stringify({ success: false, error: keyCheck.error }), {
+			status: 400,
+			headers,
+		});
+	}
+
+	const key = keyCheck.key;
+	if (key === FOLDER_MARKER_KEY || key.endsWith(`/${FOLDER_MARKER_KEY}`)) {
+		const headers = new Headers({ "Content-Type": "application/json; charset=utf-8" });
+		applyCorsHeaders(headers, requestOrigin, config.corsAllowedOrigins);
+		return new Response(JSON.stringify({ success: false, error: "Object not found" }), {
+			status: 404,
+			headers,
+		});
+	}
+
+	const rangeHeader = ctx.req.header("range");
+	const ifNoneMatch = ctx.req.header("if-none-match");
+	const ifModifiedSince = ctx.req.header("if-modified-since");
+	const hasSignedParams = url.searchParams.has("sig") || url.searchParams.has("expires");
+	const hasAuthHeaders = Boolean(ctx.req.header("authorization") || ctx.req.header("x-api-key"));
+
+	const canUseEdgeCache =
+		!isHead &&
+		!rangeHeader &&
+		!ifNoneMatch &&
+		!ifModifiedSince &&
+		!hasSignedParams &&
+		!hasAuthHeaders;
+
+	const edgeCache = canUseEdgeCache ? getEdgeCache() : null;
+	const cacheUrl = new URL(url.origin + url.pathname);
+	if (url.searchParams.get("download") === "1") {
+		cacheUrl.searchParams.set("download", "1");
+	}
+	const cacheKey = new Request(cacheUrl.toString(), { method: "GET" });
+
+	if (edgeCache) {
+		try {
+			const cached = await edgeCache.match(cacheKey);
+			if (cached) {
+				const hitHeaders = new Headers(cached.headers);
+				hitHeaders.set("X-Ezcdn-Cache", "HIT");
+				applyCorsHeaders(hitHeaders, requestOrigin, config.corsAllowedOrigins);
+				return new Response(cached.body, {
+					status: cached.status,
+					headers: hitHeaders,
+				});
+			}
+		} catch {
+			// Fall through to R2 on cache error
+		}
+	}
+
+	// Inspect metadata via head() first so unauthorized, 304, HEAD, and 416 never open a body stream
+	const head = await getBucket(ctx.env).head(key);
+	if (!head) {
+		const headers = new Headers({ "Content-Type": "application/json; charset=utf-8" });
+		applyCorsHeaders(headers, requestOrigin, config.corsAllowedOrigins);
+		return new Response(JSON.stringify({ success: false, error: "Object not found" }), {
+			status: 404,
+			headers,
+		});
+	}
+
+	const visibility = getObjectVisibility(head, config.defaultVisibility);
+	if (visibility === "private") {
+		const denied = await authorizePrivateObject(
+			ctx,
+			key,
+			url,
+			requestOrigin,
+			config.corsAllowedOrigins,
+		);
+		if (denied) return denied;
+	}
+
+	const headers = buildObjectHeaders(
+		head,
+		key,
+		visibility,
+		config.publicCacheControl,
+		url,
+		requestOrigin,
+		config.corsAllowedOrigins,
+	);
+
+	if (
+		matchesIfNoneMatch(ifNoneMatch, head.httpEtag) ||
+		(!ifNoneMatch && matchesIfModifiedSince(ifModifiedSince, head.uploaded))
+	) {
+		return new Response(null, { status: 304, headers });
+	}
+
+	if (isHead) {
+		headers.set("Content-Length", String(head.size));
+		return new Response(null, { status: 200, headers });
+	}
+
+	// Range request handling
+	if (rangeHeader) {
+		const parsedRange = parseRangeHeader(rangeHeader, head.size);
+		if (!parsedRange.ok) {
+			headers.set("Content-Range", `bytes */${head.size}`);
+			return new Response(null, { status: 416, headers });
+		}
+
+		const { start, end, length } = parsedRange.range;
+		const rangedObj = await getBucket(ctx.env).get(key, {
+			range: { offset: start, length },
+		});
+		if (!rangedObj || !rangedObj.body) {
+			return new Response(JSON.stringify({ success: false, error: "Object not found" }), {
+				status: 404,
+				headers: { "Content-Type": "application/json; charset=utf-8" },
+			});
+		}
+
+		headers.set("Content-Range", `bytes ${start}-${end}/${head.size}`);
+		headers.set("Content-Length", String(length));
+		headers.set("X-Ezcdn-Cache", "BYPASS");
+		return new Response(rangedObj.body, { status: 206, headers });
+	}
+
+	// Full GET body
+	const object = await getBucket(ctx.env).get(key);
+	if (!object || !object.body) {
+		const errHeaders = new Headers({ "Content-Type": "application/json; charset=utf-8" });
+		applyCorsHeaders(errHeaders, requestOrigin, config.corsAllowedOrigins);
+		return new Response(JSON.stringify({ success: false, error: "Object not found" }), {
+			status: 404,
+			headers: errHeaders,
+		});
+	}
+
+	headers.set("Content-Length", String(object.size));
+	headers.set("X-Ezcdn-Cache", visibility === "public" ? "MISS" : "PRIVATE");
+
+	const response = new Response(object.body, { status: 200, headers });
+
+	if (edgeCache && visibility === "public") {
+		const cacheable = response.clone();
+		try {
+			ctx.executionCtx.waitUntil(edgeCache.put(cacheKey, cacheable));
+		} catch {
+			// Ignore when executionCtx is unavailable in direct unit invocations
+		}
+	}
+
+	return response;
+}
+
+export function createServeRoute(stripPrefix = ""): Hono<HonoContext> {
+	const app = new Hono<HonoContext>();
+
+	app.options("/*", (ctx) => {
+		const config = getConfig(ctx.env);
+		const headers = new Headers();
+		applyCorsHeaders(headers, ctx.req.header("origin"), config.corsAllowedOrigins);
+		headers.set("Access-Control-Max-Age", "86400");
+		return new Response(null, { status: 204, headers });
+	});
+
+	app.on("HEAD", "/*", (ctx) => handleServe(ctx, true, stripPrefix));
+	app.get("/*", (ctx) => handleServe(ctx, false, stripPrefix));
+
+	return app;
+}
+
+export const serve = createServeRoute();

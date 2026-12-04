@@ -1,0 +1,7 @@
+# Copy to .dev.vars for local `pnpm dev`
+# Generate a strong key with: openssl rand -hex 32
+API_KEY=dev-secret-change-me
+
+# Optional separate secret for HMAC-signed private URLs
+# (defaults to a key derived from API_KEY if omitted)
+# SIGNING_SECRET=dev-signing-secret-change-me

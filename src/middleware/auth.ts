@@ -1,0 +1,75 @@
+import type { Context } from "hono";
+import { getCookie } from "hono/cookie";
+import { createMiddleware } from "hono/factory";
+import type { HonoContext } from "../ctx";
+import { SESSION_COOKIE_NAME, timingSafeEqual, verifySessionToken } from "../lib/crypto";
+
+export type AuthCheckResult =
+	| { authorized: true; method: "api-key" | "session" }
+	| { authorized: false; reason: "unconfigured" | "unauthorized" };
+
+function extractApiKey(ctx: Context<HonoContext>): string | null {
+	const xApiKey = ctx.req.header("x-api-key")?.trim();
+	if (xApiKey) return xApiKey;
+
+	const authHeader = ctx.req.header("authorization")?.trim();
+	if (authHeader?.toLowerCase().startsWith("bearer ")) {
+		const token = authHeader.slice(7).trim();
+		if (token) return token;
+	}
+
+	return null;
+}
+
+export async function checkRequestAuth(ctx: Context<HonoContext>): Promise<AuthCheckResult> {
+	const configuredKey = ctx.env.API_KEY?.trim();
+	if (!configuredKey) {
+		return { authorized: false, reason: "unconfigured" };
+	}
+
+	const providedKey = extractApiKey(ctx);
+	if (providedKey) {
+		const matches = await timingSafeEqual(providedKey, configuredKey);
+		if (matches) {
+			return { authorized: true, method: "api-key" };
+		}
+		return { authorized: false, reason: "unauthorized" };
+	}
+
+	const sessionCookie = getCookie(ctx, SESSION_COOKIE_NAME);
+	if (sessionCookie) {
+		const valid = await verifySessionToken(ctx.env, sessionCookie);
+		if (valid) {
+			return { authorized: true, method: "session" };
+		}
+	}
+
+	return { authorized: false, reason: "unauthorized" };
+}
+
+export const requireAuth = createMiddleware<HonoContext>(async (ctx, next) => {
+	const result = await checkRequestAuth(ctx);
+
+	if (!result.authorized) {
+		if (result.reason === "unconfigured") {
+			return ctx.json(
+				{
+					success: false,
+					error:
+						"Server misconfigured: API_KEY secret is not set. Run `wrangler secret put API_KEY` or configure `.dev.vars`.",
+				},
+				503,
+			);
+		}
+		return ctx.json(
+			{
+				success: false,
+				error: "Unauthorized: Provide a valid X-API-Key, Bearer token, or console session.",
+			},
+			401,
+		);
+	}
+
+	ctx.set("authMethod", result.method);
+	await next();
+});
