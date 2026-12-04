@@ -532,4 +532,78 @@ describe("ezcdn Worker integration", () => {
 		const afterDel = await req("http://assets.example.com/media/icons/star-v2.svg");
 		expect(afterDel.status).toBe(404);
 	});
+
+	it("streams unknown-length chunked PUT uploads under and over 5 MiB via R2 multipart staging", async () => {
+		// Small chunked stream (< 5 MiB) without Content-Length
+		const smallChunks = [
+			new TextEncoder().encode("chunk-one-"),
+			new TextEncoder().encode("chunk-two-"),
+			new TextEncoder().encode("chunk-three"),
+		];
+		const smallStream = new ReadableStream<Uint8Array>({
+			start(controller) {
+				for (const c of smallChunks) controller.enqueue(c);
+				controller.close();
+			},
+		});
+		const smallPut = await req(
+			"http://assets.example.com/api/v1/objects/stream-test/small.txt?visibility=public",
+			{
+				method: "PUT",
+				headers: authHeaders({ "Content-Type": "text/plain" }),
+				body: smallStream,
+				// @ts-expect-error duplex is required by fetch for ReadableStream bodies
+				duplex: "half",
+			},
+		);
+		expect(smallPut.status).toBe(201);
+		const smallGet = await req("http://assets.example.com/stream-test/small.txt");
+		expect(smallGet.status).toBe(200);
+		expect(smallGet.text).toBe("chunk-one-chunk-two-chunk-three");
+
+		// Large chunked stream (> 5 MiB) without Content-Length -> triggers R2 multipart upload
+		const totalSize = 5 * 1024 * 1024 + 65536; // 5 MiB + 64 KiB
+		const chunkSize = 512 * 1024; // 512 KiB chunks
+		let emitted = 0;
+		const largeStream = new ReadableStream<Uint8Array>({
+			pull(controller) {
+				if (emitted >= totalSize) {
+					controller.close();
+					return;
+				}
+				const len = Math.min(chunkSize, totalSize - emitted);
+				const buf = new Uint8Array(len);
+				buf.fill((emitted / chunkSize) & 0xff);
+				emitted += len;
+				controller.enqueue(buf);
+			},
+		});
+		const largePut = await req(
+			"http://assets.example.com/api/v1/objects/stream-test/large.bin?visibility=public",
+			{
+				method: "PUT",
+				headers: authHeaders({ "Content-Type": "application/octet-stream" }),
+				body: largeStream,
+				// @ts-expect-error duplex is required by fetch for ReadableStream bodies
+				duplex: "half",
+			},
+		);
+		expect(largePut.status).toBe(201);
+		expect(largePut.json<{ data: { size: number } }>().data.size).toBe(totalSize);
+
+		const largeGet = await req("http://assets.example.com/stream-test/large.bin");
+		expect(largeGet.status).toBe(200);
+		const bytes = new Uint8Array(largeGet.buf);
+		expect(bytes.byteLength).toBe(totalSize);
+		expect(bytes[0]).toBe(0);
+		expect(bytes[chunkSize]).toBe(1);
+		expect(bytes[totalSize - 1]).toBe(10);
+
+		// Cleanup
+		await req("http://assets.example.com/api/v1/objects/batch-delete", {
+			method: "POST",
+			headers: authHeaders({ "Content-Type": "application/json" }),
+			body: JSON.stringify({ prefixes: ["stream-test/"] }),
+		});
+	});
 });

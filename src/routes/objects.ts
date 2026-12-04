@@ -114,6 +114,111 @@ function categorizeMime(contentType: string): string {
 	return "other";
 }
 
+const R2_MIN_PART_SIZE = 5 * 1024 * 1024; // 5 MiB (R2 minimum & uniform non-final multipart part size)
+
+/**
+ * Streams an unknown-length request body into R2 with bounded ~5 MiB peak memory.
+ * Uses R2 multipart upload when payload reaches 5 MiB (all non-final parts exact 5 MiB)
+ * and aborts multipart staging on size overflow or error.
+ */
+async function uploadUnknownLengthStream(
+	bucket: R2Bucket,
+	key: string,
+	body: ReadableStream<Uint8Array> | null,
+	maxUploadSize: number,
+	options: { httpMetadata: R2HTTPMetadata; customMetadata: Record<string, string> },
+): Promise<{ status: "ok"; object: R2Object } | { status: "too_large" } | { status: "error" }> {
+	if (!body) {
+		const res = await bucket.put(key, new Uint8Array(0), options);
+		return res ? { status: "ok", object: res } : { status: "error" };
+	}
+
+	const reader = body.getReader();
+	const state: { multipart: R2MultipartUpload | null } = { multipart: null };
+	const uploadedParts: R2UploadedPart[] = [];
+	let partNumber = 1;
+	const pendingChunks: Uint8Array[] = [];
+	let pendingBytes = 0;
+	let totalBytes = 0;
+
+	const takeBytes = (limit: number): Uint8Array => {
+		if (pendingChunks.length === 1 && pendingChunks[0].byteLength === limit) {
+			const single = pendingChunks.pop();
+			if (single) {
+				pendingBytes = 0;
+				return single;
+			}
+		}
+		const out = new Uint8Array(limit);
+		let offset = 0;
+		while (offset < limit && pendingChunks.length > 0) {
+			const head = pendingChunks[0];
+			const need = limit - offset;
+			if (head.byteLength <= need) {
+				out.set(head, offset);
+				offset += head.byteLength;
+				pendingChunks.shift();
+			} else {
+				out.set(head.subarray(0, need), offset);
+				pendingChunks[0] = head.subarray(need);
+				offset += need;
+			}
+		}
+		pendingBytes -= offset;
+		return out;
+	};
+
+	const flushPart = async (size: number) => {
+		if (!state.multipart) {
+			state.multipart = await bucket.createMultipartUpload(key, options);
+		}
+		const partData = takeBytes(size);
+		const uploaded = await state.multipart.uploadPart(partNumber++, partData);
+		uploadedParts.push(uploaded);
+	};
+
+	try {
+		while (true) {
+			const { done, value } = await reader.read();
+			if (done) break;
+			if (!value || value.byteLength === 0) continue;
+
+			totalBytes += value.byteLength;
+			if (totalBytes > maxUploadSize) {
+				await reader.cancel().catch(() => {});
+				if (state.multipart) await state.multipart.abort().catch(() => {});
+				return { status: "too_large" };
+			}
+
+			pendingChunks.push(value);
+			pendingBytes += value.byteLength;
+
+			while (pendingBytes >= R2_MIN_PART_SIZE) {
+				await flushPart(R2_MIN_PART_SIZE);
+			}
+		}
+
+		if (state.multipart) {
+			if (pendingBytes > 0) {
+				await flushPart(pendingBytes);
+			}
+			const completed = await state.multipart.complete(uploadedParts);
+			return { status: "ok", object: completed };
+		}
+
+		// Under 5 MiB: single put (bounded at < 5 MiB)
+		const payload = pendingBytes === 0 ? new Uint8Array(0) : takeBytes(pendingBytes);
+		const putResult = await bucket.put(key, payload, options);
+		return putResult ? { status: "ok", object: putResult } : { status: "error" };
+	} catch {
+		await reader.cancel().catch(() => {});
+		if (state.multipart) await state.multipart.abort().catch(() => {});
+		return { status: "error" };
+	} finally {
+		reader.releaseLock();
+	}
+}
+
 const objects = new Hono<HonoContext>();
 
 // List objects and virtual folders
@@ -736,15 +841,18 @@ objects.put("/*", async (ctx) => {
 		ctx.req.raw.body &&
 		typeof FixedLengthStream === "function"
 	) {
-		// Stream directly to R2 without buffering full payload in Worker memory
+		// Stream directly to R2 without buffering full payload in Worker memory.
+		// Await both promises concurrently with Promise.all so neither can leak an unhandled rejection.
 		const fixed = new FixedLengthStream(parsedContentLength);
-		const pipePromise = ctx.req.raw.body.pipeTo(fixed.writable);
 		try {
-			putResult = await getBucket(ctx.env).put(keyCheck.key, fixed.readable, {
-				httpMetadata,
-				customMetadata,
-			});
-			await pipePromise;
+			const [res] = await Promise.all([
+				getBucket(ctx.env).put(keyCheck.key, fixed.readable, {
+					httpMetadata,
+					customMetadata,
+				}),
+				ctx.req.raw.body.pipeTo(fixed.writable),
+			]);
+			putResult = res;
 		} catch {
 			return ctx.json(
 				{ success: false, error: "Upload stream failed or Content-Length mismatch" },
@@ -752,42 +860,26 @@ objects.put("/*", async (ctx) => {
 			);
 		}
 	} else {
-		// Bounded read for chunked uploads without Content-Length (aborts immediately if limit exceeded)
-		const reader = ctx.req.raw.body?.getReader();
-		const chunks: Uint8Array[] = [];
-		let totalBytes = 0;
-		if (reader) {
-			try {
-				while (true) {
-					const { done, value } = await reader.read();
-					if (done) break;
-					totalBytes += value.byteLength;
-					if (totalBytes > config.maxUploadSize) {
-						await reader.cancel().catch(() => {});
-						return ctx.json(
-							{
-								success: false,
-								error: `Payload exceeds maximum upload size of ${config.maxUploadSize} bytes`,
-							},
-							413,
-						);
-					}
-					chunks.push(value);
-				}
-			} finally {
-				reader.releaseLock();
-			}
+		const staged = await uploadUnknownLengthStream(
+			getBucket(ctx.env),
+			keyCheck.key,
+			ctx.req.raw.body,
+			config.maxUploadSize,
+			{ httpMetadata, customMetadata },
+		);
+		if (staged.status === "too_large") {
+			return ctx.json(
+				{
+					success: false,
+					error: `Payload exceeds maximum upload size of ${config.maxUploadSize} bytes`,
+				},
+				413,
+			);
 		}
-		const merged = new Uint8Array(totalBytes);
-		let offset = 0;
-		for (const chunk of chunks) {
-			merged.set(chunk, offset);
-			offset += chunk.byteLength;
+		if (staged.status === "error") {
+			return ctx.json({ success: false, error: "Failed to store object in R2" }, 500);
 		}
-		putResult = await getBucket(ctx.env).put(keyCheck.key, merged, {
-			httpMetadata,
-			customMetadata,
-		});
+		putResult = staged.object;
 	}
 
 	if (!putResult) {
