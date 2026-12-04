@@ -129,16 +129,18 @@ async function install(enableAccess) {
 
 async function installLocked(enableAccess, owner) {
 	const source = unstable_readConfig({ config: join(root, "wrangler.jsonc") });
+	let provisionAccess = null;
 	if (!readIfExists(credentialsPath)) {
 		const accountId = await chooseAccount(source.account_id);
 		const accountCheck = runWrangler(["r2", "bucket", "list"], {
-			env: { ...process.env, CLOUDFLARE_ACCOUNT_ID: accountId, WRANGLER_LOG: "warn" },
+			env: { ...process.env, CLOUDFLARE_ACCOUNT_ID: accountId },
 		});
 		if (accountCheck.status !== 0) {
 			throw new Error(
 				"Could not access R2 in the selected Cloudflare account. Correct the account or credentials and retry.",
 			);
 		}
+		if (enableAccess) provisionAccess = createAccessProvisioner(accountId);
 		const credentials = {
 			accountId,
 			workerName: `ezcdn-${randomBytes(6).toString("hex")}`,
@@ -157,7 +159,7 @@ async function installLocked(enableAccess, owner) {
 	}
 	const savedOrigin = readIfExists(originPath);
 	if (savedOrigin && (!enableAccess || readIfExists(accessPath))) return;
-	const provisionAccess = enableAccess ? createAccessProvisioner(accountId) : null;
+	if (enableAccess) provisionAccess ??= createAccessProvisioner(accountId);
 	const config = savedOrigin
 		? JSON.parse(readFileSync(configPath, "utf8"))
 		: {

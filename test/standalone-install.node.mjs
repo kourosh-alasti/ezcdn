@@ -9,6 +9,7 @@ import { test } from "node:test";
 const source = new URL("../", import.meta.url);
 const state = ".wrangler/ezcdn-standalone";
 const account = "a".repeat(32);
+const otherR2Account = "c".repeat(32);
 const audience = "b".repeat(64);
 
 function fixture(t) {
@@ -73,7 +74,10 @@ function fixture(t) {
 		"node_modules/wrangler/bin/wrangler.js",
 		`import assert from "node:assert/strict";
 		assert.deepEqual(process.argv.slice(2), ["r2", "bucket", "list"], "unexpected account discovery");
-		if (process.env.CLOUDFLARE_ACCOUNT_ID !== "${account}") process.exitCode = 1;
+		if (!process.env.CLOUDFLARE_API_TOKEN && process.env.WRANGLER_LOG !== "warn") {
+			console.log("Opening a link in your default browser: https://auth.example.com/sign-in");
+		}
+		if (!["${account}", "${otherR2Account}"].includes(process.env.CLOUDFLARE_ACCOUNT_ID)) process.exitCode = 1;
 		`,
 	);
 	write(
@@ -83,6 +87,7 @@ function fixture(t) {
 		if (group !== "zero-trust") throw new Error("scoped tokens cannot use account discovery");
 		let result;
 		if (resource === "organization") {
+			if (process.env.CLOUDFLARE_ACCOUNT_ID !== "${account}") process.exit(1);
 			result = { auth_domain: "test.cloudflareaccess.com" };
 		} else if (action === "list") {
 			result = existsSync("access-app.json") ? [JSON.parse(readFileSync("access-app.json", "utf8"))] : [];
@@ -113,6 +118,7 @@ function fixture(t) {
 		overlap = false,
 		interrupt = false,
 		pause = false,
+		useToken = true,
 	} = {}) {
 		const args = ["scripts/standalone.mjs", "install"];
 		if (access) args.push("--access");
@@ -125,7 +131,8 @@ function fixture(t) {
 				env: {
 					...process.env,
 					CLOUDFLARE_ACCOUNT_ID: accountId,
-					CLOUDFLARE_API_TOKEN: "scoped-test-token",
+					CLOUDFLARE_API_TOKEN: useToken ? "scoped-test-token" : "",
+					WRANGLER_LOG: "",
 					EZCDN_ACCESS_EMAIL: "admin@example.com",
 					EZCDN_TEST_OVERLAP: overlap ? "1" : "",
 					EZCDN_TEST_PAUSE: pause ? "1" : "",
@@ -166,6 +173,28 @@ test("accepts a corrected account ID after the first account is rejected", (t) =
 		run(wrongAccount).stderr,
 		/already has an install for a different Cloudflare account/,
 	);
+});
+
+test("leaves Wrangler’s first-time sign-in URL visible during the account check", (t) => {
+	const { run } = fixture(t);
+	const result = run({ useToken: false });
+	assert.equal(result.status, 0, result.stderr);
+	assert.match(result.stdout, /Opening a link in your default browser/);
+});
+
+test("leaves an R2 account unset if the requested Access setup fails its preflight", (t) => {
+	const { run, read } = fixture(t);
+	const rejected = run({ accountId: otherR2Account, access: true });
+	assert.equal(rejected.status, 1, rejected.stdout + rejected.stderr);
+	assert.match(rejected.stderr, /Could not read the Zero Trust organization/);
+	assert.throws(() => read(`${state}/credentials.json`), { code: "ENOENT" });
+	assert.throws(() => read("deployed.json"), { code: "ENOENT" });
+	assert.throws(() => read("access-app.json"), { code: "ENOENT" });
+
+	const corrected = run({ access: true });
+	assert.equal(corrected.status, 0, corrected.stderr);
+	assert.equal(JSON.parse(read(`${state}/credentials.json`)).accountId, account);
+	assert.equal(read(`${state}/access-audience`), audience);
 });
 
 test("rejects a concurrent Access install while a plain deploy holds the checkout lock", (t) => {
