@@ -1,37 +1,33 @@
 {
-  "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "ezcdn",
-  "main": "src/index.ts",
-  "compatibility_date": "2025-07-21",
-  "compatibility_flags": ["nodejs_compat"],
-  "r2_buckets": [
-    {
-      "binding": "ASSET_BUCKET",
-      "preview_bucket_name": "ezcdn-asset-bucket",
-      "bucket_name": "ezcdn-prod-asset-bucket"
-    }
-  ]
-  // "vars": {
-  //   "MY_VAR": "my-variable"
-  // },
-  // "kv_namespaces": [
-  //   {
-  //     "binding": "MY_KV_NAMESPACE",
-  //     "id": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
-  //   }
-  // ],
-  // "d1_databases": [
-  //   {
-  //     "binding": "MY_DB",
-  //     "database_name": "my-database",
-  //     "database_id": ""
-  //   }
-  // ],
-  // "ai": {
-  //   "binding": "AI"
-  // },
-  // "observability": {
-  //   "enabled": true,
-  //   "head_sampling_rate": 1
-  // }
+	"$schema": "node_modules/wrangler/config-schema.json",
+	"name": "ezcdn",
+	"main": "src/index.ts",
+	"compatibility_date": "2025-07-12",
+	"compatibility_flags": ["nodejs_compat"],
+	"r2_buckets": [
+		{
+			"binding": "ASSET_BUCKET",
+			"preview_bucket_name": "ezcdn-asset-bucket",
+			"bucket_name": "ezcdn-prod-asset-bucket"
+		}
+	],
+	"vars": {
+		"DEFAULT_VISIBILITY": "private",
+		"PUBLIC_CACHE_CONTROL": "public, max-age=3600, s-maxage=86400",
+		"CONSOLE_ENABLED": "true",
+		"CORS_ALLOWED_ORIGINS": "*",
+		"MAX_UPLOAD_SIZE": "104857600",
+		"BUCKET_LABEL": "assets"
+	},
+	// Uncomment and configure your custom domain (e.g. assets.yourdomain.com)
+	// "routes": [
+	//   {
+	//     "pattern": "assets.example.com",
+	//     "custom_domain": true
+	//   }
+	// ],
+	"observability": {
+		"enabled": true,
+		"head_sampling_rate": 1
+	}
 }

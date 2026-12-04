@@ -1,5 +1,7 @@
 # prod
 dist/
+everyapp-release.tar.gz
+release.ndjson
 
 # dev
 .yarn/
@@ -11,9 +13,11 @@ dist/
 .idea/usage.statistics.xml
 .idea/shelf
 
-# deps
+# deps & cloudflare
 node_modules/
 .wrangler
+.cloudflare/
+.everyapp/
 
 # env
 .env
