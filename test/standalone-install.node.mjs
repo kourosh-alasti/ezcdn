@@ -71,7 +71,10 @@ function fixture(t) {
 	);
 	write(
 		"node_modules/wrangler/bin/wrangler.js",
-		'throw new Error("unexpected account discovery");',
+		`import assert from "node:assert/strict";
+		assert.deepEqual(process.argv.slice(2), ["r2", "bucket", "list"], "unexpected account discovery");
+		if (process.env.CLOUDFLARE_ACCOUNT_ID !== "${account}") process.exitCode = 1;
+		`,
 	);
 	write(
 		"node_modules/cf/bin/cf",
@@ -104,7 +107,13 @@ function fixture(t) {
 		syncBuiltinESMExports();
 		`,
 	);
-	function command({ access = false, overlap = false, interrupt = false, pause = false } = {}) {
+	function command({
+		access = false,
+		accountId = account,
+		overlap = false,
+		interrupt = false,
+		pause = false,
+	} = {}) {
 		const args = ["scripts/standalone.mjs", "install"];
 		if (access) args.push("--access");
 		if (interrupt) args.unshift("--import", "./interrupt.mjs");
@@ -115,7 +124,7 @@ function fixture(t) {
 				cwd,
 				env: {
 					...process.env,
-					CLOUDFLARE_ACCOUNT_ID: account,
+					CLOUDFLARE_ACCOUNT_ID: accountId,
 					CLOUDFLARE_API_TOKEN: "scoped-test-token",
 					EZCDN_ACCESS_EMAIL: "admin@example.com",
 					EZCDN_TEST_OVERLAP: overlap ? "1" : "",
@@ -139,6 +148,24 @@ test("installs with a scoped token and account ID without account discovery", (t
 	const result = run();
 	assert.equal(result.status, 0, result.stderr);
 	assert.equal(JSON.parse(read("deployed.json")).account_id, account);
+});
+
+test("accepts a corrected account ID after the first account is rejected", (t) => {
+	const { run, read } = fixture(t);
+	const wrongAccount = { accountId: "f".repeat(32) };
+	const rejected = run(wrongAccount);
+	assert.equal(rejected.status, 1, rejected.stdout + rejected.stderr);
+	assert.match(rejected.stderr, /Could not access R2 in the selected Cloudflare account/);
+	assert.throws(() => read(`${state}/credentials.json`), { code: "ENOENT" });
+	assert.throws(() => read("deployed.json"), { code: "ENOENT" });
+
+	const corrected = run();
+	assert.equal(corrected.status, 0, corrected.stderr);
+	assert.equal(JSON.parse(read(`${state}/credentials.json`)).accountId, account);
+	assert.match(
+		run(wrongAccount).stderr,
+		/already has an install for a different Cloudflare account/,
+	);
 });
 
 test("rejects a concurrent Access install while a plain deploy holds the checkout lock", (t) => {

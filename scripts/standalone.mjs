@@ -131,6 +131,14 @@ async function installLocked(enableAccess, owner) {
 	const source = unstable_readConfig({ config: join(root, "wrangler.jsonc") });
 	if (!readIfExists(credentialsPath)) {
 		const accountId = await chooseAccount(source.account_id);
+		const accountCheck = runWrangler(["r2", "bucket", "list"], {
+			env: { ...process.env, CLOUDFLARE_ACCOUNT_ID: accountId, WRANGLER_LOG: "warn" },
+		});
+		if (accountCheck.status !== 0) {
+			throw new Error(
+				"Could not access R2 in the selected Cloudflare account. Correct the account or credentials and retry.",
+			);
+		}
 		const credentials = {
 			accountId,
 			workerName: `ezcdn-${randomBytes(6).toString("hex")}`,

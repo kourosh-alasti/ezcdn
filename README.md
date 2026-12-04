@@ -67,7 +67,7 @@ From a checkout, with Node.js 22.18+ and pnpm installed, run:
 pnpm install:standalone
 ```
 
-Wrangler opens Cloudflare sign-in if needed. Choose an account if you have more than one, or set `CLOUDFLARE_ACCOUNT_ID` when running the command. The installer creates an R2 bucket and deploys ezcdn to a `workers.dev` URL. Cloudflare may prompt you to register a `workers.dev` subdomain or enable R2 if your account needs it.
+Wrangler opens Cloudflare sign-in if needed. Choose an account if you have more than one, or set `CLOUDFLARE_ACCOUNT_ID` when running the command. The installer checks R2 access before saving the account, then creates a bucket and deploys ezcdn to a `workers.dev` URL. Enable R2 first if your account requires it. Wrangler may also prompt you to register a `workers.dev` subdomain.
 
 Open the console sign-in link printed in the terminal within five minutes. For a fresh link, run `pnpm console:standalone` from the same checkout. The installer saves credentials with owner-only permissions in the ignored `.wrangler/ezcdn-standalone/` directory. Its `credentials.json` also contains the API key for scripts. Running the installer again resumes an incomplete install or prints a fresh link for a completed one.
 
