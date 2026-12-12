@@ -25,6 +25,7 @@ export const CONSOLE_SCRIPT = `
 		cursor: null,
 		truncated: false,
 		loading: false,
+		listError: null,
 		listSeq: 0,
 		inspectorSeq: 0,
 		uploading: false,
@@ -264,13 +265,16 @@ export const CONSOLE_SCRIPT = `
 
 	async function loadObjects(append = false) {
 		const seq = ++state.listSeq;
-		state.loading = true;
 		if (!append) {
+			state.loading = true;
+			state.listError = null;
+			state.cursor = null;
+			state.truncated = false;
 			state.selected.clear();
 			state.folders = [];
 			state.objects = [];
 			updateBulkBar();
-			$("object-list").innerHTML = '<div class="empty-state"><p style="margin:0">Loading objects...</p></div>';
+			renderObjectList();
 		}
 		renderBreadcrumbs();
 
@@ -289,18 +293,16 @@ export const CONSOLE_SCRIPT = `
 			state.objects = append ? [...state.objects, ...data.objects] : data.objects;
 			state.truncated = data.truncated;
 			state.cursor = data.cursor;
-			renderObjectList();
 		} catch (err) {
 			if (seq !== state.listSeq) return;
-			if (!append) {
-				$("object-list").innerHTML = '<div class="empty-state"><h3>Couldn’t load objects</h3><p>' + esc(err.message) + '</p><button class="btn" id="retry-btn">Try again</button></div>';
-				$("retry-btn").onclick = () => loadObjects();
-			} else toast(err.message, "error");
-		} finally {
-			if (seq === state.listSeq) {
-				state.loading = false;
+			if (append) {
+				toast(err.message, "error");
+				return;
 			}
+			state.listError = err.message;
 		}
+		state.loading = false;
+		renderObjectList();
 	}
 
 	// ---- Rendering ----
@@ -335,6 +337,16 @@ export const CONSOLE_SCRIPT = `
 		const container = $("object-list");
 		const loadMoreWrap = $("load-more-wrap");
 		loadMoreWrap.classList.toggle("hidden", !state.truncated);
+
+		if (state.loading) {
+			container.innerHTML = '<div class="empty-state"><p style="margin:0">Loading objects...</p></div>';
+			return;
+		}
+		if (state.listError !== null) {
+			container.innerHTML = '<div class="empty-state"><h3>Couldn’t load objects</h3><p>' + esc(state.listError) + '</p><button class="btn" id="retry-btn">Try again</button></div>';
+			$("retry-btn").onclick = () => loadObjects();
+			return;
+		}
 
 		if (state.folders.length === 0 && state.objects.length === 0) {
 			if (state.truncated) {
