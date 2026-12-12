@@ -1,5 +1,6 @@
 import { Hono } from "hono";
 import { CONSOLE_SCRIPT } from "../console/client";
+import { icon } from "../console/icons";
 import { CONSOLE_STYLES } from "../console/styles";
 import type { HonoContext } from "../ctx";
 import { getCloudflareAccessAudience, getConfig } from "../ctx";
@@ -24,21 +25,16 @@ function renderConsoleHtml(bucketLabel: string): string {
 	<!-- Login View -->
 	<div id="login-view" class="login-shell">
 		<div class="login-card">
-			<div class="brand-row">
-				<div class="brand-mark">ez</div>
-				<div>
-					<div class="brand-name">ezcdn console</div>
-					<div class="brand-sub">R2 Object Store · <span id="login-bucket-label">${safeLabel}</span></div>
-				</div>
-			</div>
-			<p class="login-desc">Sign in with your Worker <span class="mono">API_KEY</span> to browse, upload, and manage public &amp; private objects.</p>
-			<div id="login-error" class="alert-error hidden"></div>
+			<div class="brand-row">${icon("logo")}ezcdn</div>
+			<h1>Sign in to your console</h1>
+			<p class="login-desc">Enter your Worker API key to manage <strong id="login-bucket-label">${safeLabel}</strong>.</p>
+			<div id="login-error" class="alert-error hidden" role="alert"></div>
 			<form id="login-form">
 				<div class="field">
-					<label for="login-api-key">API Key</label>
-					<input id="login-api-key" class="input mono" type="password" placeholder="Enter your API_KEY" autocomplete="current-password" required />
+					<label for="login-api-key">API key</label>
+					<input id="login-api-key" class="input mono" type="password" placeholder="Worker API key" autocomplete="current-password" required />
 				</div>
-				<button id="login-submit-btn" class="btn btn-primary" style="width:100%" type="submit">Sign In</button>
+				<button id="login-submit-btn" class="btn btn-primary" style="width:100%" type="submit">Sign in</button>
 			</form>
 		</div>
 	</div>
@@ -48,7 +44,7 @@ function renderConsoleHtml(bucketLabel: string): string {
 		<div id="sidebar-backdrop" class="sidebar-backdrop"></div>
 		<aside id="sidebar" class="sidebar">
 			<div class="brand-row">
-				<div class="brand-mark">ez</div>
+				${icon("logo")}
 				<div>
 					<div class="brand-name">ezcdn</div>
 					<div class="brand-sub" id="sidebar-bucket-label">${safeLabel}</div>
@@ -58,68 +54,73 @@ function renderConsoleHtml(bucketLabel: string): string {
 			<div class="domain-pill" id="domain-pill" title="Serving domain"></div>
 
 			<div>
-				<div class="nav-section-title">Objects</div>
+				<div class="nav-section-title">Library</div>
 				<div class="nav-list">
-					<button class="nav-item active" data-vis-filter="all"><span>All Objects</span><span class="nav-count" id="nav-count-all">0</span></button>
-					<button class="nav-item" data-vis-filter="public"><span>Public Assets</span><span class="nav-count" id="nav-count-public">0</span></button>
-					<button class="nav-item" data-vis-filter="private"><span>Private Objects</span><span class="nav-count" id="nav-count-private">0</span></button>
-				</div>
-			</div>
-
-			<div class="stats-card">
-				<div class="nav-section-title" style="padding:0">Storage Overview</div>
-				<div class="stats-row"><span>Objects</span><span class="stats-val" id="stat-total-objects">—</span></div>
-				<div class="stats-row"><span>Total Size</span><span class="stats-val" id="stat-total-size">—</span></div>
-				<div class="vis-bar">
-					<div class="vis-bar-pub" id="vis-bar-pub" style="width:0%"></div>
-					<div class="vis-bar-priv" id="vis-bar-priv" style="width:0%"></div>
-				</div>
-				<div class="stats-row" style="font-size:11px">
-					<span style="color:var(--public)">Public: <strong id="stat-public-count">0</strong></span>
-					<span style="color:var(--private)">Private: <strong id="stat-private-count">0</strong></span>
+					<button class="nav-item active" data-vis-filter="all">${icon("box")}<span>All objects</span><span class="nav-count" id="nav-count-all">0</span></button>
+					<button class="nav-item" data-vis-filter="public">${icon("globe")}<span>Public</span><span class="nav-count" id="nav-count-public">0</span></button>
+					<button class="nav-item" data-vis-filter="private">${icon("lock")}<span>Private</span><span class="nav-count" id="nav-count-private">0</span></button>
 				</div>
 			</div>
 
 			<div>
 				<div class="nav-section-title">Developer</div>
 				<div class="nav-list">
-					<a class="nav-item" href="/api/v1/docs" target="_blank" rel="noopener"><span>API Reference</span><span class="mono">-></span></a>
-					<a class="nav-item" href="/api/v1/openapi.json" target="_blank" rel="noopener"><span>OpenAPI 3.1</span><span class="mono">JSON</span></a>
+					<a class="nav-item" href="/api/v1/docs" target="_blank" rel="noopener">${icon("book")}<span>API reference</span>${icon("external")}</a>
+					<a class="nav-item" href="/api/v1/openapi.json" target="_blank" rel="noopener">${icon("code")}<span>OpenAPI JSON</span>${icon("external")}</a>
+				</div>
+			</div>
+
+			<div class="stats-card">
+				<div class="nav-section-title" style="padding:0">Storage</div>
+				<div class="stats-row"><span>Objects</span><span class="stats-val" id="stat-total-objects">—</span></div>
+				<div class="stats-row"><span>Total size</span><span class="stats-val" id="stat-total-size">—</span></div>
+				<div class="vis-bar">
+					<div class="vis-bar-pub" id="vis-bar-pub" style="width:0%"></div>
+					<div class="vis-bar-priv" id="vis-bar-priv" style="width:0%"></div>
+				</div>
+				<div class="stats-row" style="font-size:11px">
+					<span class="public-key">Public <strong id="stat-public-count">0</strong></span>
+					<span class="private-key">Private <strong id="stat-private-count">0</strong></span>
 				</div>
 			</div>
 
 			<div class="sidebar-footer">
 				<div id="everyapp-user-badge" class="domain-pill hidden" title="Signed in via EveryApp Gateway"></div>
-				<button class="btn" id="theme-btn" type="button">Light Theme</button>
-				<button class="btn btn-ghost" id="logout-btn" type="button">Sign Out</button>
+				<button class="nav-item" id="theme-btn" type="button">${icon("theme")}<span>Light theme</span></button>
+				<button class="nav-item" id="logout-btn" type="button">${icon("exit")}Sign out</button>
 			</div>
 		</aside>
 
 		<main class="main">
 			<header class="topbar">
-				<div class="inline-row" style="min-width:0">
-					<button class="btn btn-sm mobile-menu-btn" id="mobile-menu-btn" type="button" aria-label="Open menu">Menu</button>
-					<div class="breadcrumbs" id="breadcrumbs"></div>
+				<div class="inline-row">
+					<button class="btn btn-icon btn-ghost mobile-menu-btn" id="mobile-menu-btn" type="button" aria-label="Open menu">${icon("menu")}</button>
+					<nav class="breadcrumbs" id="breadcrumbs" aria-label="Folder path"></nav>
 				</div>
-				<div class="toolbar-actions">
-					<div class="search-wrap">
-						<span class="search-icon">/</span>
-						<input id="search-input" class="input" type="search" placeholder="Filter objects..." />
-					</div>
-					<button class="btn btn-sm" id="view-table-btn" type="button">Table</button>
-					<button class="btn btn-sm" id="view-grid-btn" type="button">Grid</button>
-					<button class="btn btn-sm" id="refresh-btn" type="button">Refresh</button>
-					<button class="btn" id="new-folder-btn" type="button">New Folder</button>
-					<button class="btn btn-primary" id="open-upload-btn" type="button">Upload</button>
+				<div class="inline-row">
+					<button class="btn" id="new-folder-btn" type="button" aria-label="New folder">${icon("plus")}<span>New folder</span></button>
+					<button class="btn btn-primary" id="open-upload-btn" type="button">${icon("upload")}Upload</button>
 				</div>
 			</header>
+			<div class="toolbar-actions">
+				<div class="search-wrap">
+					${icon("search")}
+					<input id="search-input" type="search" aria-label="Search objects" placeholder="Search objects" />
+					<kbd>/</kbd>
+				</div>
+				<button class="btn btn-icon btn-ghost" id="refresh-btn" type="button" title="Refresh" aria-label="Refresh">${icon("refresh")}</button>
+				<div class="view-toggle">
+					<button class="btn btn-icon btn-ghost" id="view-table-btn" type="button" title="Table view" aria-label="Table view">${icon("list")}</button>
+					<button class="btn btn-icon btn-ghost" id="view-grid-btn" type="button" title="Grid view" aria-label="Grid view">${icon("grid")}</button>
+				</div>
+			</div>
 
 			<div id="bulk-bar" class="bulk-bar hidden">
 				<strong id="bulk-count">0 selected</strong>
 				<div class="inline-row">
-					<button class="btn btn-sm" id="bulk-public-btn" type="button">Make Public</button>
-					<button class="btn btn-sm" id="bulk-private-btn" type="button">Make Private</button>
-					<button class="btn btn-sm btn-danger" id="bulk-delete-btn" type="button">Delete Selected</button>
+					<button class="btn btn-sm" id="bulk-public-btn" type="button">Make public</button>
+					<button class="btn btn-sm" id="bulk-private-btn" type="button">Make private</button>
+					<button class="btn btn-sm btn-danger" id="bulk-delete-btn" type="button">Delete selected</button>
 					<button class="btn btn-sm btn-ghost" id="bulk-clear-btn" type="button">Clear</button>
 				</div>
 			</div>
@@ -127,7 +128,7 @@ function renderConsoleHtml(bucketLabel: string): string {
 			<section class="content-scroll">
 				<div id="object-list"></div>
 				<div id="load-more-wrap" class="hidden" style="text-align:center;margin-top:16px">
-					<button class="btn" id="load-more-btn" type="button">Load More</button>
+					<button class="btn" id="load-more-btn" type="button">Load more</button>
 				</div>
 			</section>
 		</main>
@@ -145,8 +146,8 @@ function renderConsoleHtml(bucketLabel: string): string {
 	<div id="upload-modal-backdrop" class="modal-backdrop hidden">
 		<div class="modal">
 			<div class="modal-header">
-				<h3>Upload Objects</h3>
-				<button class="btn btn-sm btn-ghost" id="close-upload-btn" type="button">x</button>
+				<h3>Upload objects</h3>
+				<button class="btn btn-sm btn-ghost" id="close-upload-btn" type="button" aria-label="Close">${icon("close")}</button>
 			</div>
 			<div class="modal-body">
 				<div class="dropzone" id="upload-dropzone">
@@ -154,9 +155,9 @@ function renderConsoleHtml(bucketLabel: string): string {
 					<div style="color:var(--text-muted);font-size:12px;margin-top:4px">or drag &amp; drop multiple files anywhere</div>
 					<input id="upload-file-input" type="file" multiple class="hidden" />
 				</div>
-				<div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:14px">
+				<div class="upload-fields">
 					<div class="field" style="margin:0">
-						<label for="upload-prefix">Folder Prefix (optional)</label>
+						<label for="upload-prefix">Folder prefix (optional)</label>
 						<input id="upload-prefix" class="input mono" placeholder="e.g. images/banners" />
 					</div>
 					<div class="field" style="margin:0">
@@ -168,7 +169,7 @@ function renderConsoleHtml(bucketLabel: string): string {
 					</div>
 				</div>
 				<div class="field" style="margin-top:12px;margin-bottom:0">
-					<label for="upload-cache-control">Cache-Control Override (optional, public assets)</label>
+					<label for="upload-cache-control">Cache-Control override (optional, public assets)</label>
 					<input id="upload-cache-control" class="input mono" placeholder="e.g. public, max-age=31536000, immutable" />
 				</div>
 				<div id="upload-queue" class="upload-queue"></div>
@@ -194,7 +195,7 @@ function renderConsoleHtml(bucketLabel: string): string {
 				<div id="drawer-preview" class="preview-stage"></div>
 
 				<div class="drawer-section">
-					<h4>Access &amp; Direct URL</h4>
+					<h4>Access and direct URL</h4>
 					<div class="inline-row">
 						<input id="drawer-direct-url" class="input mono" readonly />
 						<button class="btn btn-sm" id="drawer-copy-url-btn" type="button">Copy</button>
@@ -208,7 +209,7 @@ function renderConsoleHtml(bucketLabel: string): string {
 				</div>
 
 				<div class="drawer-section">
-					<h4>Signed Share URL (Temporary Access)</h4>
+					<h4>Temporary share link</h4>
 					<div class="inline-row">
 						<select id="drawer-sign-ttl" class="select">
 							<option value="900">15 minutes</option>
@@ -232,16 +233,16 @@ function renderConsoleHtml(bucketLabel: string): string {
 				</div>
 
 				<div class="drawer-section">
-					<h4>Rename / Move / Copy</h4>
+					<h4>Rename, move or copy</h4>
 					<input id="drawer-move-dest" class="input mono" placeholder="destination/key.ext" />
 					<div class="inline-row">
-						<button class="btn btn-sm" id="drawer-move-btn" type="button">Move / Rename</button>
+						<button class="btn btn-sm" id="drawer-move-btn" type="button">Move or rename</button>
 						<button class="btn btn-sm" id="drawer-copy-obj-btn" type="button">Copy</button>
 					</div>
 				</div>
 
 				<div class="drawer-section">
-					<h4>HTTP &amp; Custom Metadata</h4>
+					<h4>HTTP and custom metadata</h4>
 					<div class="field" style="margin:0">
 						<label for="meta-content-type">Content-Type</label>
 						<input id="meta-content-type" class="input mono" />
@@ -255,11 +256,11 @@ function renderConsoleHtml(bucketLabel: string): string {
 						<input id="meta-content-disposition" class="input mono" placeholder='inline or attachment; filename="..."' />
 					</div>
 					<div style="display:flex;justify-content:space-between;align-items:center;margin-top:4px">
-						<span style="font-size:12px;color:var(--text-muted);font-weight:600">Custom Metadata</span>
+						<span style="font-size:12px;color:var(--text-muted);font-weight:600">Custom metadata</span>
 						<button class="btn btn-sm" id="add-meta-row-btn" type="button">+ Add</button>
 					</div>
 					<div id="custom-meta-rows" style="display:flex;flex-direction:column;gap:6px"></div>
-					<button class="btn btn-primary btn-sm" id="save-meta-btn" type="button">Save Metadata</button>
+					<button class="btn btn-primary btn-sm" id="save-meta-btn" type="button">Save metadata</button>
 				</div>
 
 				<div class="drawer-section">
@@ -274,7 +275,7 @@ function renderConsoleHtml(bucketLabel: string): string {
 		</div>
 	</div>
 
-	<div id="toast-stack" class="toast-stack"></div>
+	<div id="toast-stack" class="toast-stack" role="status"></div>
 	<script>${CONSOLE_SCRIPT}</script>
 </body>
 </html>`;

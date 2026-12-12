@@ -1,3 +1,5 @@
+import { icon } from "./icons";
+
 export const CONSOLE_SCRIPT = `
 (() => {
 	const state = {
@@ -93,13 +95,18 @@ export const CONSOLE_SCRIPT = `
 
 	function fileIcon(contentType) {
 		const ct = (contentType || "").toLowerCase();
-		if (ct.startsWith("image/")) return "IMG";
-		if (ct.startsWith("video/")) return "VID";
-		if (ct.startsWith("audio/")) return "AUD";
-		if (ct === "application/pdf") return "PDF";
-		if (ct.includes("zip") || ct.includes("tar") || ct.includes("gzip")) return "ZIP";
-		if (ct.startsWith("text/") || ct.includes("json") || ct.includes("javascript") || ct.includes("xml")) return "TXT";
-		return "BIN";
+		if (ct.startsWith("video/")) return '${icon("video")}';
+		if (ct.startsWith("audio/")) return '${icon("audio")}';
+		if (ct.includes("zip") || ct.includes("tar")) return '${icon("box")}';
+		if (ct.includes("json") || ct.includes("javascript") || ct.includes("xml")) return '${icon("code")}';
+		if (ct.startsWith("text/") || ct.includes("pdf")) return '${icon("text")}';
+		return '${icon("file")}';
+	}
+
+	function visibilityLabel(obj) {
+		return obj.visibility === "public"
+			? '<span class="badge" title="Public">${icon("globe")}Public</span>'
+			: '<span class="badge" title="Private">${icon("lock")}Private</span>';
 	}
 
 	function toast(message, type = "info") {
@@ -138,7 +145,7 @@ export const CONSOLE_SCRIPT = `
 		document.documentElement.setAttribute("data-theme", theme);
 		localStorage.setItem("ezcdn-theme", theme);
 		const btn = $("theme-btn");
-		if (btn) btn.textContent = theme === "light" ? "Dark Theme" : "Light Theme";
+		if (btn) btn.querySelector("span").textContent = theme === "light" ? "Dark theme" : "Light theme";
 	}
 
 	// ---- Session & Bootstrap ----
@@ -285,7 +292,10 @@ export const CONSOLE_SCRIPT = `
 			renderObjectList();
 		} catch (err) {
 			if (seq !== state.listSeq) return;
-			toast(err.message, "error");
+			if (!append) {
+				$("object-list").innerHTML = '<div class="empty-state"><h3>Couldn’t load objects</h3><p>' + esc(err.message) + '</p><button class="btn" id="retry-btn">Try again</button></div>';
+				$("retry-btn").onclick = () => loadObjects();
+			} else toast(err.message, "error");
 		} finally {
 			if (seq === state.listSeq) {
 				state.loading = false;
@@ -305,6 +315,7 @@ export const CONSOLE_SCRIPT = `
 			html += '<span class="crumb-sep">/</span><button class="crumb' + (isLast ? " current" : "") + '" data-prefix="' + esc(acc) + '">' + esc(part) + "</button>";
 		});
 		el.innerHTML = html;
+		el.scrollLeft = el.scrollWidth;
 	}
 
 	function updateBulkBar() {
@@ -319,17 +330,18 @@ export const CONSOLE_SCRIPT = `
 	}
 
 	function renderObjectList() {
+		$("view-table-btn").setAttribute("aria-pressed", String(state.viewMode === "table"));
+		$("view-grid-btn").setAttribute("aria-pressed", String(state.viewMode === "grid"));
 		const container = $("object-list");
 		const loadMoreWrap = $("load-more-wrap");
 		loadMoreWrap.classList.toggle("hidden", !state.truncated);
 
 		if (state.folders.length === 0 && state.objects.length === 0) {
+			const filtered = state.search.trim() || state.visibilityFilter !== "all";
 			container.innerHTML =
 				'<div class="empty-state">' +
-				'<div style="font-size:28px;opacity:.6">[]</div>' +
-				"<h3>" + (state.search ? "No matching objects" : "This prefix is empty") + "</h3>" +
-				"<p>Drag &amp; drop files anywhere on this window, or click Upload to add assets to R2.</p>" +
-				'<button class="btn btn-primary" id="empty-upload-btn">Upload Objects</button>' +
+				(filtered ? '${icon("search")}<h3>No matching objects</h3><p>Try another search or visibility filter.</p>'
+					: '${icon("folder")}<h3>No objects yet</h3><p>Drop files here or choose files to upload.</p><button class="btn" id="empty-upload-btn">Choose files</button>') +
 				"</div>";
 			$("empty-upload-btn")?.addEventListener("click", () => openUploadModal());
 			return;
@@ -350,13 +362,13 @@ export const CONSOLE_SCRIPT = `
 			rows +=
 				'<tr tabindex="0" role="button" data-folder="' + esc(folder.prefix) + '">' +
 				'<td></td>' +
-				'<td><div class="obj-name-cell"><div class="obj-icon">DIR</div><span class="obj-name">' + esc(folder.name) + '/</span></div></td>' +
+				'<td><div class="obj-name-cell"><div class="obj-icon">${icon("folder")}</div><span class="obj-name">' + esc(folder.name) + '/</span></div></td>' +
 				'<td><span style="color:var(--text-subtle)">Folder</span></td>' +
 				'<td class="mono" style="color:var(--text-subtle)">—</td>' +
 				'<td class="mono" style="color:var(--text-subtle)">—</td>' +
 				'<td style="color:var(--text-subtle)">—</td>' +
 				'<td><div class="row-actions">' +
-				'<button class="btn btn-sm btn-danger" data-action="delete-folder" data-folder="' + esc(folder.prefix) + '">Delete</button>' +
+				'<button class="btn btn-icon btn-ghost" title="Delete" aria-label="Delete" data-action="delete-folder" data-folder="' + esc(folder.prefix) + '">${icon("trash")}</button>' +
 				"</div></td></tr>";
 		}
 
@@ -367,30 +379,27 @@ export const CONSOLE_SCRIPT = `
 			const localUrl = sameOriginUrl(obj.key);
 			const thumb = isImage
 				? '<img class="obj-thumb" src="' + esc(localUrl) + '" loading="lazy" alt="" />'
-				: '<div class="obj-icon mono">' + fileIcon(obj.contentType) + "</div>";
-			const visBadge =
-				obj.visibility === "public"
-					? '<span class="badge badge-public"><span class="badge-dot"></span>Public</span>'
-					: '<span class="badge badge-private"><span class="badge-dot"></span>Private</span>';
+				: '<div class="obj-icon">' + fileIcon(obj.contentType) + "</div>";
+			const visBadge = visibilityLabel(obj);
 
 			rows +=
 				'<tr tabindex="0" role="button" data-key="' + esc(obj.key) + '">' +
-				'<td><input type="checkbox" class="row-check" data-key="' + esc(obj.key) + '"' + checked + " /></td>" +
+				'<td><input type="checkbox" aria-label="Select ' + esc(obj.key) + '" class="row-check" data-key="' + esc(obj.key) + '"' + checked + " /></td>" +
 				'<td><div class="obj-name-cell">' + thumb + '<span class="obj-name" title="' + esc(obj.key) + '">' + esc(displayName) + "</span></div></td>" +
 				"<td>" + visBadge + "</td>" +
-				'<td class="mono" style="color:var(--text-muted)">' + esc((obj.contentType || "").split(";")[0]) + "</td>" +
+				'<td class="mono" title="' + esc(obj.contentType) + '" style="color:var(--text-muted)">' + esc((obj.contentType || "").split(";")[0]) + "</td>" +
 				'<td class="mono">' + formatBytes(obj.size) + "</td>" +
 				'<td style="color:var(--text-muted);font-size:12.5px">' + esc(formatDate(obj.uploaded)) + "</td>" +
 				'<td><div class="row-actions">' +
-				'<button class="btn btn-sm" data-action="copy-url" data-key="' + esc(obj.key) + '">Copy URL</button>' +
-				'<button class="btn btn-sm" data-action="download" data-key="' + esc(obj.key) + '">Download</button>' +
-				'<button class="btn btn-sm btn-danger" data-action="delete" data-key="' + esc(obj.key) + '">Delete</button>' +
+				'<button class="btn btn-icon btn-ghost" title="Copy URL" aria-label="Copy URL" data-action="copy-url" data-key="' + esc(obj.key) + '">${icon("link")}</button>' +
+				'<button class="btn btn-icon btn-ghost" title="Download" aria-label="Download" data-action="download" data-key="' + esc(obj.key) + '">${icon("download")}</button>' +
+				'<button class="btn btn-icon btn-ghost" title="Delete" aria-label="Delete" data-action="delete" data-key="' + esc(obj.key) + '">${icon("trash")}</button>' +
 				"</div></td></tr>";
 		}
 
 		container.innerHTML =
 			'<table class="object-table"><thead><tr>' +
-			'<th style="width:36px"><input type="checkbox" id="select-all-check"' + (allSelected ? " checked" : "") + " /></th>" +
+			'<th><input type="checkbox" aria-label="Select all" id="select-all-check"' + (allSelected ? " checked" : "") + " /></th>" +
 			"<th>Name</th><th>Visibility</th><th>Type</th><th>Size</th><th>Uploaded</th><th style='text-align:right'>Actions</th>" +
 			"</tr></thead><tbody>" + rows + "</tbody></table>";
 	}
@@ -401,7 +410,7 @@ export const CONSOLE_SCRIPT = `
 		for (const folder of state.folders) {
 			cards +=
 				'<div class="grid-card" tabindex="0" role="button" data-folder="' + esc(folder.prefix) + '">' +
-				'<div class="grid-preview"><span class="big-icon mono">DIR</span></div>' +
+				'<div class="grid-preview"><span class="big-icon">${icon("folder")}</span></div>' +
 				'<div class="grid-meta"><div class="grid-title">' + esc(folder.name) + '/</div>' +
 				'<div class="grid-sub"><span>Folder</span></div></div></div>';
 		}
@@ -412,11 +421,8 @@ export const CONSOLE_SCRIPT = `
 			const localUrl = sameOriginUrl(obj.key);
 			const preview = isImage
 				? '<img src="' + esc(localUrl) + '" loading="lazy" alt="" />'
-				: '<span class="big-icon mono">' + fileIcon(obj.contentType) + "</span>";
-			const visBadge =
-				obj.visibility === "public"
-					? '<span class="badge badge-public">Public</span>'
-					: '<span class="badge badge-private">Private</span>';
+				: '<span class="big-icon">' + fileIcon(obj.contentType) + "</span>";
+			const visBadge = visibilityLabel(obj);
 
 			cards +=
 				'<div class="grid-card" tabindex="0" role="button" data-key="' + esc(obj.key) + '">' +
@@ -450,10 +456,7 @@ export const CONSOLE_SCRIPT = `
 		const seq = ++state.inspectorSeq;
 		const localUrl = sameOriginUrl(obj.key);
 		$("drawer-key").textContent = obj.key;
-		$("drawer-vis-badge").innerHTML =
-			obj.visibility === "public"
-				? '<span class="badge badge-public"><span class="badge-dot"></span>Public</span>'
-				: '<span class="badge badge-private"><span class="badge-dot"></span>Private</span>';
+		$("drawer-vis-badge").innerHTML = visibilityLabel(obj);
 		$("drawer-direct-url").value = obj.url;
 		$("drawer-open-link").href = localUrl;
 		$("drawer-download-link").href = localUrl + "?download=1";
@@ -527,7 +530,7 @@ export const CONSOLE_SCRIPT = `
 		row.innerHTML =
 			'<input class="input meta-k" placeholder="key" value="' + esc(key) + '" />' +
 			'<input class="input meta-v" placeholder="value" value="' + esc(val) + '" />' +
-			'<button type="button" class="btn btn-sm btn-ghost">x</button>';
+			'<button type="button" class="btn btn-sm btn-ghost" aria-label="Remove">${icon("close")}</button>';
 		row.querySelector("button").addEventListener("click", () => row.remove());
 		container.appendChild(row);
 	}
