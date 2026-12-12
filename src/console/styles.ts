@@ -474,10 +474,10 @@ kbd { font: 11px var(--font-mono); padding: 1px 5px; border: 1px solid var(--bor
 .drawer .inline-row, .bulk-bar, .bulk-bar .inline-row { flex-wrap: wrap; }
 .preview-stage {
 	background:
-		linear-gradient(45deg, var(--bg-input) 25%, transparent 25%),
-		linear-gradient(-45deg, var(--bg-input) 25%, transparent 25%),
-		linear-gradient(45deg, transparent 75%, var(--bg-input) 75%),
-		linear-gradient(-45deg, transparent 75%, var(--bg-input) 75%);
+		linear-gradient(45deg, var(--border-strong) 25%, transparent 25%),
+		linear-gradient(-45deg, var(--border-strong) 25%, transparent 25%),
+		linear-gradient(45deg, transparent 75%, var(--border-strong) 75%),
+		linear-gradient(-45deg, transparent 75%, var(--border-strong) 75%);
 	background-size: 16px 16px;
 	background-position: 0 0, 0 8px, 8px -8px, -8px 0;
 	background-color: var(--bg);

@@ -337,6 +337,10 @@ export const CONSOLE_SCRIPT = `
 		loadMoreWrap.classList.toggle("hidden", !state.truncated);
 
 		if (state.folders.length === 0 && state.objects.length === 0) {
+			if (state.truncated) {
+				container.innerHTML = '<div class="empty-state">${icon("search")}<h3>No matches yet</h3><p>Choose Load more to check the next page.</p></div>';
+				return;
+			}
 			const filtered = state.search.trim() || state.visibilityFilter !== "all";
 			container.innerHTML =
 				'<div class="empty-state">' +
